@@ -5,6 +5,11 @@ description: Release notes for Aven for Android.
 
 ## Unreleased
 
+## 0.3.2 — in review
+
+- New: Share one diagnostic file from Settings to help troubleshoot sync, pairing and AI problems. Nothing is sent unless you choose to share it.
+- UX: Tell Aven highlights the words changed in task descriptions.
+
 ## 0.3.1 — in review
 
 - New: Share readable diagnostics when pairing fails to help troubleshoot the connection. Reports stay on your phone until you choose to share them.
