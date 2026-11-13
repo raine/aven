@@ -10,15 +10,16 @@ use std::time::Duration;
 
 use accesskit::Role;
 use gpui::{
-    AnyElement, App, Context, FocusHandle, FontWeight, FutureExt as _, Global, Stateful, Window,
-    div, prelude::*, relative,
+    AnyElement, App, Context, Entity, FocusHandle, FontWeight, FutureExt as _, Global, Stateful,
+    Window, div, prelude::*, relative,
 };
 
 use crate::dialogs::Dialog;
+use crate::input::Editor;
 use crate::kit::*;
 use crate::shell::Root;
 use crate::theme::{Theme, theme};
-use crate::toast::Toast;
+use crate::toast::{Toast, ToastAction};
 use crate::workflows::tab_stop;
 
 /// How long after launch the first check waits, so it stays out of startup.
@@ -64,8 +65,35 @@ pub struct Process {
 /// What became of the update this launch finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Relaunched {
-    Updated { version: String },
-    Restored { failed: String, restored: String },
+    Updated {
+        from: String,
+        version: String,
+        notes_url: String,
+    },
+    Restored {
+        failed: String,
+        restored: String,
+    },
+}
+
+/// One release's changelog entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseNotes {
+    pub version: String,
+    /// The release date, `YYYY-MM-DD`.
+    pub date: Option<String>,
+    /// The release's page, which has the same notes.
+    pub url: String,
+    pub groups: Vec<NotesGroup>,
+}
+
+/// Entries of one kind, as Markdown, under their heading if they have one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotesGroup {
+    pub heading: Option<String>,
+    /// The entries break something that worked before.
+    pub breaking: bool,
+    pub entries: Vec<String>,
 }
 
 pub trait Updates: Send + Sync {
@@ -91,7 +119,21 @@ pub trait Updates: Send + Sync {
     fn restart(&self) -> anyhow::Result<()>;
     /// Confirms the update this launch finished, if any.
     fn relaunched(&self) -> anyhow::Result<Option<Relaunched>>;
+    /// The notes of the releases after `from` up to and including `to`,
+    /// newest first.
+    fn notes(&self, from: &str, to: &str) -> anyhow::Result<Vec<ReleaseNotes>>;
 }
+
+/// Release notes for a span of versions, as far as they have loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Notes {
+    Loading,
+    Ready(Vec<ReleaseNotes>),
+    Failed,
+}
+
+/// The versions release notes cover: after the first, up to the second.
+pub(crate) type Span = (String, String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Phase {
@@ -127,6 +169,8 @@ pub(crate) struct Updater {
     pub(crate) phase: Phase,
     /// Stops the download or wait under way.
     cancelled: Option<Arc<AtomicBool>>,
+    /// The notes last asked for and the versions they cover.
+    notes: Option<(Span, Notes)>,
 }
 
 impl Global for Updater {}
@@ -151,6 +195,7 @@ pub(crate) fn install(
             automatic,
             phase: Phase::Idle,
             cancelled: None,
+            notes: None,
         });
     }
 }
@@ -218,7 +263,17 @@ pub(crate) fn start(cx: &mut App) {
 
 fn show_relaunched(relaunched: Relaunched, cx: &mut App) {
     let toast = match relaunched {
-        Relaunched::Updated { version } => Toast::done(format!("Updated to Aven {version}")),
+        Relaunched::Updated {
+            from,
+            version,
+            notes_url,
+        } => {
+            Toast::done(format!("Updated to Aven {version}")).action(Some(ToastAction::WhatsNew {
+                from,
+                to: version.clone(),
+                url: notes_url,
+            }))
+        }
         Relaunched::Restored { failed, restored } => Toast::error(format!(
             "Aven {failed} didn\u{2019}t start, so {restored} was restored"
         ))
@@ -574,18 +629,411 @@ pub(crate) fn discard(cx: &App) {
     }
 }
 
+/// The versions the Update dialog's notes cover in `phase`: those after the
+/// running one up to the offered one, while an update is on offer or under
+/// way.
+fn notes_span(phase: &Phase, current: &str) -> Option<Span> {
+    offered(phase).map(|available| (current.to_string(), available.version.clone()))
+}
+
+/// The release an update phase offers or installs, while its notes matter.
+fn offered(phase: &Phase) -> Option<&Available> {
+    match phase {
+        Phase::Available(available)
+        | Phase::Downloading(available, _)
+        | Phase::Failed { available, .. }
+        | Phase::Ready(available)
+        | Phase::Waiting(available, _) => Some(available),
+        Phase::Idle
+        | Phase::Checking
+        | Phase::Current
+        | Phase::CheckFailed(_)
+        | Phase::Restarting(_) => None,
+    }
+}
+
+/// Whether the Update dialog shows release notes now.
+pub(crate) fn shows_notes(cx: &App) -> bool {
+    updater(cx).is_some() && notes_span(&phase(cx), &version(cx)).is_some()
+}
+
+fn notes(span: &Span, cx: &App) -> Option<Notes> {
+    updater(cx)?
+        .notes
+        .as_ref()
+        .filter(|(loaded, _)| loaded == span)
+        .map(|(_, notes)| notes.clone())
+}
+
+/// Loads the notes for `span`, unless they have loaded or are loading.
+fn load_notes(span: Span, cx: &mut App) {
+    let Some(updater) = updater(cx) else {
+        return;
+    };
+    if notes(&span, cx).is_some_and(|notes| notes != Notes::Failed) {
+        return;
+    }
+    let service = updater.service.clone();
+    cx.global_mut::<Updater>().notes = Some((span.clone(), Notes::Loading));
+    crate::app::redraw_root(cx);
+    cx.spawn(async move |cx| {
+        let (from, to) = span.clone();
+        let loaded = cx
+            .background_executor()
+            .spawn(async move { service.notes(&from, &to) })
+            .await;
+        cx.update(|cx| {
+            if notes(&span, cx) != Some(Notes::Loading) {
+                return;
+            }
+            let notes = match loaded {
+                Ok(releases) => Notes::Ready(releases),
+                Err(error) => {
+                    tracing::warn!(error = %format_args!("{error:#}"), "could not load release notes");
+                    Notes::Failed
+                }
+            };
+            cx.global_mut::<Updater>().notes = Some((span, notes));
+            crate::app::redraw_root(cx);
+        });
+    })
+    .detach();
+}
+
+/// A release date as the dialog shows it, such as Nov 12, 2026.
+fn release_date(date: &str) -> String {
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").map_or_else(
+        |_| date.to_string(),
+        |date| date.format("%b %-d, %Y").to_string(),
+    )
+}
+
+/// Release notes drawn for one span, with an editor showing each group's
+/// entries as Markdown.
+pub(crate) struct NotesView {
+    span: Span,
+    releases: Vec<(ReleaseNotes, Vec<Entity<Editor>>)>,
+}
+
 fn megabytes(bytes: u64) -> String {
     format!("{:.1}", bytes as f64 / 1_000_000.)
 }
 
 impl Root {
     pub(crate) fn open_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Opening the dialog again tries notes that failed to load once more.
+        if let Some(span) = notes_span(&phase(cx), &version(cx))
+            && notes(&span, cx) == Some(Notes::Failed)
+        {
+            load_notes(span, cx);
+        }
         let dialog = Dialog::Update {
             buttons: [cx.focus_handle(), cx.focus_handle()],
             phase: None,
         };
         // The first render moves focus onto the phase's buttons.
         self.open_dialog_at(dialog, Vec::new(), Vec::new(), 0, window, cx);
+    }
+
+    /// The notes of the releases this launch's update installed, from the
+    /// toast that says it finished.
+    pub(crate) fn open_whats_new(
+        &mut self,
+        from: String,
+        to: String,
+        url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let span = (from, to);
+        if notes(&span, cx) == Some(Notes::Failed) {
+            load_notes(span.clone(), cx);
+        }
+        let close = cx.focus_handle();
+        let dialog = Dialog::WhatsNew {
+            span,
+            url,
+            close: close.clone(),
+        };
+        self.open_dialog_at(dialog, Vec::new(), vec![close], 0, window, cx);
+    }
+
+    /// The versions the open dialog's notes cover, if it shows notes.
+    fn dialog_notes_span(&self, cx: &App) -> Option<Span> {
+        match &self.dialog.as_ref()?.dialog {
+            Dialog::Update { .. } if updater(cx).is_some() => notes_span(&phase(cx), &version(cx)),
+            Dialog::WhatsNew { span, .. } => Some(span.clone()),
+            _ => None,
+        }
+    }
+
+    /// Starts loading the open dialog's notes and, once they are in, makes the
+    /// editors that show them.
+    pub(crate) fn sync_update_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(span) = self.dialog_notes_span(cx) else {
+            return;
+        };
+        match notes(&span, cx) {
+            None => {
+                cx.defer(move |cx| load_notes(span, cx));
+            }
+            Some(Notes::Ready(releases))
+                if self
+                    .update_notes
+                    .as_ref()
+                    .is_none_or(|view| view.span != span) =>
+            {
+                let releases = releases
+                    .into_iter()
+                    .map(|release| {
+                        let editors = release
+                            .groups
+                            .iter()
+                            .map(|group| {
+                                let list = group
+                                    .entries
+                                    .iter()
+                                    .map(|entry| format!("- {entry}"))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                self.note_view(&list, window, cx)
+                            })
+                            .collect();
+                        (release, editors)
+                    })
+                    .collect();
+                self.update_notes = Some(NotesView { span, releases });
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// The line above the notes: how many releases they cover and a link to
+    /// the release page.
+    fn render_release_notes_heading(
+        &self,
+        span: &Span,
+        url: &str,
+        label: bool,
+        cx: &mut Context<Self>,
+        t: &Theme,
+    ) -> AnyElement {
+        let state = notes(span, cx);
+        let count = match &state {
+            Some(Notes::Ready(releases)) => Some(releases.len()),
+            _ => None,
+        };
+        let url = url.to_string();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(16.))
+            .py(px(8.))
+            .border_t_1()
+            .border_color(t.line)
+            .text(Text::Secondary)
+            .when(label, |row| {
+                row.child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.muted)
+                        .child("What\u{2019}s new"),
+                )
+            })
+            .when_some(count, |row, count| {
+                let releases = if count == 1 { "release" } else { "releases" };
+                row.child(
+                    div()
+                        .text_color(t.faint)
+                        .child(format!("{count} {releases} since {}", span.0)),
+                )
+            })
+            .child(div().flex_1())
+            .when(state != Some(Notes::Failed), |row| {
+                row.child(
+                    bare_btn("update-notes", "Release notes", t)
+                        .role(Role::Link)
+                        .px(px(0.))
+                        .h(px(20.))
+                        .text_color(t.accent)
+                        .on_click(move |_, _, cx| cx.open_url(&url))
+                        .child("Release notes"),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The notes themselves, or why they aren't there.
+    fn render_release_notes(
+        &self,
+        span: &Span,
+        url: &str,
+        cx: &mut Context<Self>,
+        t: &Theme,
+    ) -> AnyElement {
+        match notes(span, cx) {
+            Some(Notes::Ready(_))
+                if let Some(view) =
+                    self.update_notes.as_ref().filter(|view| view.span == *span) =>
+            {
+                div()
+                    .px(px(16.))
+                    .pb(px(10.))
+                    .children(
+                        view.releases
+                            .iter()
+                            .enumerate()
+                            .map(|(at, (release, editors))| {
+                                div()
+                                    .pt(px(12.))
+                                    .pb(px(4.))
+                                    .when(at > 0, |section| {
+                                        section.mt(px(4.)).border_t_1().border_color(t.line)
+                                    })
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_baseline()
+                                            .gap(px(8.))
+                                            .mb(px(4.))
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(t.ink)
+                                                    .child(release.version.clone()),
+                                            )
+                                            .when_some(release.date.as_deref(), |row, date| {
+                                                row.child(
+                                                    div()
+                                                        .text(Text::Secondary)
+                                                        .text_color(t.faint)
+                                                        .child(release_date(date)),
+                                                )
+                                            }),
+                                    )
+                                    .children(release.groups.iter().zip(editors).map(
+                                        |(group, editor)| {
+                                            div()
+                                                .when_some(
+                                                    group.heading.as_ref(),
+                                                    |block, heading| {
+                                                        block.child(
+                                                            div()
+                                                                .mt(px(8.))
+                                                                .mb(px(4.))
+                                                                .font_family(MONO)
+                                                                .text(Text::Caption)
+                                                                .text_color(if group.breaking {
+                                                                    t.bad
+                                                                } else {
+                                                                    t.faint
+                                                                })
+                                                                .child(heading.to_uppercase()),
+                                                        )
+                                                    },
+                                                )
+                                                .child(editor.clone())
+                                        },
+                                    ))
+                            }),
+                    )
+                    .into_any_element()
+            }
+            Some(Notes::Failed) => {
+                let span = span.clone();
+                let url = url.to_string();
+                div()
+                    .mx(px(16.))
+                    .my(px(10.))
+                    .px(px(14.))
+                    .py(px(12.))
+                    .rounded(px(RADIUS_CONTROL))
+                    .bg(t.panel)
+                    .border_1()
+                    .border_color(t.line)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.ink)
+                            .child("Release notes didn\u{2019}t load"),
+                    )
+                    .child(
+                        div()
+                            .mt(px(4.))
+                            .text(Text::Secondary)
+                            .text_color(t.muted)
+                            .child("Aven couldn\u{2019}t load the changelog from GitHub."),
+                    )
+                    .child(
+                        div()
+                            .mt(px(10.))
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(
+                                line_btn("notes-retry", "Try again", t)
+                                    .on_click(move |_, _, cx| load_notes(span.clone(), cx)),
+                            )
+                            .child(
+                                bare_btn("notes-github", "Read them on GitHub", t)
+                                    .role(Role::Link)
+                                    .px(px(0.))
+                                    .h(px(20.))
+                                    .text_color(t.accent)
+                                    .on_click(move |_, _, cx| cx.open_url(&url))
+                                    .child("Read them on GitHub"),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            _ => div()
+                .px(px(16.))
+                .py(px(14.))
+                .text(Text::Secondary)
+                .text_color(t.faint)
+                .child("Loading release notes\u{2026}")
+                .into_any_element(),
+        }
+    }
+
+    /// The notes of the releases an update installed.
+    pub(crate) fn render_whats_new(&self, cx: &mut Context<Self>, t: &Theme) -> Vec<AnyElement> {
+        let Some(Dialog::WhatsNew { span, url, close }) =
+            self.dialog.as_ref().map(|layer| &layer.dialog)
+        else {
+            return Vec::new();
+        };
+        vec![
+            div()
+                .child(
+                    div()
+                        .px(px(16.))
+                        .pt(px(14.))
+                        .pb(px(10.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.ink)
+                        .child(format!("What\u{2019}s new in Aven {}", span.1)),
+                )
+                .child(self.render_release_notes_heading(span, url, false, cx, t))
+                .into_any_element(),
+            self.render_release_notes(span, url, cx, t),
+            div()
+                .px(px(16.))
+                .py(px(10.))
+                .border_t_1()
+                .border_color(t.line)
+                .flex()
+                .justify_end()
+                .child(tab_stop(
+                    fill_btn("whats-new-close", "Close", t),
+                    close,
+                    t,
+                    cx,
+                    |this, window, cx| this.close_dialog(window, cx),
+                ))
+                .into_any_element(),
+        ]
     }
 
     /// Moves focus with the Update dialog's phase, which changes on its own,
@@ -757,6 +1205,12 @@ impl Root {
             return Vec::new();
         };
         let current = version(cx);
+        let notes = offered(&phase(cx)).map(|available| {
+            (
+                (current.clone(), available.version.clone()),
+                available.notes_url.clone(),
+            )
+        });
         let footer = |cx: &mut Context<Self>| {
             div()
                 .px(px(16.))
@@ -798,29 +1252,12 @@ impl Root {
                 let notes = available.notes_url.clone();
                 let body = match &available.blocked {
                     Some(reason) => vec![paragraph(reason.clone(), t)],
-                    None => vec![
-                        paragraph(
-                            format!(
-                                "You have {current}. Download it now, then restart Aven when it suits you."
-                            ),
-                            t,
+                    None => vec![paragraph(
+                        format!(
+                            "You have {current}. Download it now, then restart Aven when it suits you."
                         ),
-                        div()
-                            .pt(px(8.))
-                            .child(
-                                bare_btn("update-notes", "Release notes", t)
-                                    .role(Role::Link)
-                                    .px(px(0.))
-                                    .h(px(20.))
-                                    .text_color(t.accent)
-                                    .on_click({
-                                        let notes = notes.clone();
-                                        move |_, _, cx| cx.open_url(&notes)
-                                    })
-                                    .child("Release notes"),
-                            )
-                            .into_any_element(),
-                    ],
+                        t,
+                    )],
                 };
                 let blocked = available.blocked.is_some();
                 (
@@ -1084,22 +1521,40 @@ impl Root {
                 div().pb(px(10.)),
             ),
         };
-        vec![
+        // The heading and phase stay put above the notes, which scroll, and
+        // the buttons stay put below them.
+        let header = div()
+            .child(
+                div()
+                    .px(px(16.))
+                    .pt(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.ink)
+                    .child(heading),
+            )
+            .child(
+                div()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .text_color(t.body)
+                    .children(body),
+            )
+            .when_some(notes.as_ref(), |header, (span, url)| {
+                header.child(self.render_release_notes_heading(span, url, true, cx, t))
+            });
+        let mut parts = vec![header.into_any_element()];
+        if let Some((span, url)) = &notes {
+            parts.push(self.render_release_notes(span, url, cx, t));
+        }
+        parts.push(
             div()
-                .px(px(16.))
-                .pt(px(14.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(t.ink)
-                .child(heading)
+                .when(notes.is_some(), |footer| {
+                    footer.pt(px(10.)).border_t_1().border_color(t.line)
+                })
+                .child(actions)
                 .into_any_element(),
-            div()
-                .px(px(16.))
-                .py(px(10.))
-                .text_color(t.body)
-                .children(body)
-                .into_any_element(),
-            actions.into_any_element(),
-        ]
+        );
+        parts
     }
 }
 
@@ -1305,6 +1760,9 @@ mod tests {
         fn relaunched(&self) -> anyhow::Result<Option<Relaunched>> {
             unreachable!()
         }
+        fn notes(&self, _: &str, _: &str) -> anyhow::Result<Vec<ReleaseNotes>> {
+            unreachable!()
+        }
     }
 
     #[test]
@@ -1494,5 +1952,39 @@ mod tests {
         assert_eq!(focus_plan(&phases[7]), (&[0, 1][..], Some(1)));
         assert_eq!(focus_plan(&phases[8]), (&[0][..], None));
         assert_eq!(focus_plan(&phases[9]), (&[][..], None));
+    }
+
+    #[test]
+    fn notes_cover_the_offered_releases_until_the_restart() {
+        let offer = available();
+        let span = Some(("9.9.7".to_string(), "9.9.9".to_string()));
+        for phase in [
+            Phase::Available(offer.clone()),
+            Phase::Downloading(offer.clone(), Progress::default()),
+            Phase::Failed {
+                available: offer.clone(),
+                error: "offline".into(),
+                installing: true,
+            },
+            Phase::Ready(offer.clone()),
+            Phase::Waiting(offer.clone(), Vec::new()),
+        ] {
+            assert_eq!(notes_span(&phase, "9.9.7"), span, "{phase:?}");
+        }
+        for phase in [
+            Phase::Idle,
+            Phase::Checking,
+            Phase::Current,
+            Phase::CheckFailed("offline".into()),
+            Phase::Restarting(offer),
+        ] {
+            assert_eq!(notes_span(&phase, "9.9.7"), None, "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn release_dates_read_as_month_day_and_year() {
+        assert_eq!(release_date("2026-11-02"), "Nov 2, 2026");
+        assert_eq!(release_date("soon"), "soon");
     }
 }

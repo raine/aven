@@ -5,11 +5,15 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, Result};
-use aven_desktop::updates::{Available, Process, Progress, Relaunched, Updates};
+use aven_desktop::updates::{
+    Available, NotesGroup, Process, Progress, Relaunched, ReleaseNotes, Updates,
+};
 use aven_host::config::{AppConfig, resolve_db_path};
 use aven_host::running_processes::blocking_processes;
+use semver::Version;
 
 use super::bundle::{self, BundleLayout, StagedBundle};
+use super::changelog::{self, NotesKind};
 use super::install::DESKTOP_ARCHIVE_LIMIT;
 use super::relaunch::{self, LaunchOutcome, PendingUpdate, UpdateState};
 use super::{CheckOutcome, InstallMethod, REPOSITORY, Release, ReleaseChannel, UpdatePhase};
@@ -214,11 +218,43 @@ impl Updates for DesktopUpdater {
         Ok(())
     }
 
+    fn notes(&self, from: &str, to: &str) -> Result<Vec<ReleaseNotes>> {
+        let from = Version::parse(from).context("read the installed version")?;
+        let to = Version::parse(to).context("read the release version")?;
+        // The changelog at the release's own tag has every release up to it.
+        let tag = lock(&self.release)
+            .as_ref()
+            .filter(|release| release.version == to)
+            .map_or_else(|| format!("v{to}"), |release| release.tag.clone());
+        let markdown = self.runtime.block_on(changelog::changelog(&tag))?;
+        let releases = changelog::releases_between(&markdown, &from, &to);
+        anyhow::ensure!(!releases.is_empty(), "the changelog has no notes for {to}");
+        Ok(releases
+            .into_iter()
+            .map(|release| ReleaseNotes {
+                url: notes_url(&format!("v{}", release.version)),
+                version: release.version.to_string(),
+                date: release.date,
+                groups: release
+                    .groups
+                    .into_iter()
+                    .map(|group| NotesGroup {
+                        heading: group.headed.then(|| group.kind.label().to_string()),
+                        breaking: group.kind == NotesKind::Breaking,
+                        entries: group.entries,
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+
     fn relaunched(&self) -> Result<Option<Relaunched>> {
         let bundle = running_bundle()?;
         let outcome = relaunch::confirm_launch(&bundle, &super::current_version())?;
         Ok(outcome.map(|outcome| match outcome {
-            LaunchOutcome::Updated { to } => Relaunched::Updated {
+            LaunchOutcome::Updated { from, to } => Relaunched::Updated {
+                from: from.to_string(),
+                notes_url: notes_url(&format!("v{to}")),
                 version: to.to_string(),
             },
             LaunchOutcome::Restored { failed, restored } => Relaunched::Restored {

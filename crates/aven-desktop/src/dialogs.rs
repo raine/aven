@@ -227,6 +227,13 @@ pub enum Dialog {
         /// The phase focus was last placed for.
         phase: Option<std::mem::Discriminant<crate::updates::Phase>>,
     },
+    /// The notes of the releases an update installed.
+    WhatsNew {
+        span: crate::updates::Span,
+        /// The newest release's page.
+        url: String,
+        close: FocusHandle,
+    },
 }
 
 /// What a yes in a confirmation dialog does.
@@ -755,7 +762,8 @@ impl Root {
             | Dialog::Stop { .. }
             | Dialog::Resolve { .. }
             | Dialog::Gist { .. }
-            | Dialog::Update { .. } => self.close_dialog(window, cx),
+            | Dialog::Update { .. }
+            | Dialog::WhatsNew { .. } => self.close_dialog(window, cx),
         }
     }
 
@@ -1441,7 +1449,7 @@ impl Root {
         ]
     }
 
-    fn scroll_help(&self, direction: f32, page: bool, cx: &mut Context<Self>) {
+    fn scroll_dialog(&self, direction: f32, page: bool, cx: &mut Context<Self>) {
         let Some(layer) = &self.dialog else {
             return;
         };
@@ -1467,7 +1475,7 @@ impl Root {
         let layer = self.dialog.as_ref()?;
         let t = theme(cx);
         let viewport = window.viewport_size();
-        let (name, width, content, context) = match &layer.dialog {
+        let (name, width, mut content, context) = match &layer.dialog {
             Dialog::Search { .. } => (
                 "Search",
                 SEARCH_WIDTH,
@@ -1517,7 +1525,22 @@ impl Root {
                 self.render_about(cx, &t),
                 "Dialog",
             ),
-            Dialog::Update { .. } => ("Update", NARROW_WIDTH, self.render_update(cx, &t), "Dialog"),
+            Dialog::Update { .. } => (
+                "Update",
+                if crate::updates::shows_notes(cx) {
+                    DIALOG_WIDTH
+                } else {
+                    NARROW_WIDTH
+                },
+                self.render_update(cx, &t),
+                "Dialog Notes",
+            ),
+            Dialog::WhatsNew { .. } => (
+                "What\u{2019}s new",
+                DIALOG_WIDTH,
+                self.render_whats_new(cx, &t),
+                "Dialog Notes",
+            ),
             Dialog::Help => (
                 "Keyboard shortcuts",
                 WIDE_WIDTH,
@@ -1535,6 +1558,13 @@ impl Root {
         // Multi-part dialogs put their heading first. Keep it outside the
         // scrolling body; single-part dialogs scroll as a whole.
         let has_header = content.len() > 1;
+        // Dialogs with release notes keep their buttons below the notes.
+        let footer = matches!(
+            layer.dialog,
+            Dialog::Update { .. } | Dialog::WhatsNew { .. }
+        )
+        .then(|| content.pop())
+        .flatten();
         let mut content = content.into_iter();
         let header = has_header.then(|| content.next()).flatten();
         let scroll = layer.scroll.clone();
@@ -1600,21 +1630,27 @@ impl Root {
                         .key_context(context)
                         .track_focus(&layer.container)
                         .on_action(cx.listener(Self::accept))
-                        .when(matches!(layer.dialog, Dialog::Help), |dialog| {
-                            dialog
-                                .on_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                                    this.scroll_help(1., false, cx);
-                                }))
-                                .on_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                                    this.scroll_help(-1., false, cx);
-                                }))
-                                .on_action(cx.listener(|this, _: &HelpPageDown, _, cx| {
-                                    this.scroll_help(1., true, cx);
-                                }))
-                                .on_action(cx.listener(|this, _: &HelpPageUp, _, cx| {
-                                    this.scroll_help(-1., true, cx);
-                                }))
-                        })
+                        .when(
+                            matches!(
+                                layer.dialog,
+                                Dialog::Help | Dialog::Update { .. } | Dialog::WhatsNew { .. }
+                            ),
+                            |dialog| {
+                                dialog
+                                    .on_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                                        this.scroll_dialog(1., false, cx);
+                                    }))
+                                    .on_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                                        this.scroll_dialog(-1., false, cx);
+                                    }))
+                                    .on_action(cx.listener(|this, _: &HelpPageDown, _, cx| {
+                                        this.scroll_dialog(1., true, cx);
+                                    }))
+                                    .on_action(cx.listener(|this, _: &HelpPageUp, _, cx| {
+                                        this.scroll_dialog(-1., true, cx);
+                                    }))
+                            },
+                        )
                         .on_action(cx.listener(Self::toggle_search_scope))
                         .on_action(cx.listener(Self::full_results))
                         .absolute()
@@ -1633,7 +1669,10 @@ impl Root {
                         .when_some(header, |dialog, header| {
                             dialog.child(div().flex_none().child(header))
                         })
-                        .child(body),
+                        .child(body)
+                        .when_some(footer, |dialog, footer| {
+                            dialog.child(div().flex_none().child(footer))
+                        }),
                 ),
         )
     }

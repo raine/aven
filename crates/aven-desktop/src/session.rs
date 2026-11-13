@@ -1190,7 +1190,8 @@ impl Session {
             },
             action @ (ToastAction::RestoreDraft
             | ToastAction::OpenDraft(_)
-            | ToastAction::Open(_)) => return Some(action),
+            | ToastAction::Open(_)
+            | ToastAction::WhatsNew { .. }) => return Some(action),
         }
         None
     }

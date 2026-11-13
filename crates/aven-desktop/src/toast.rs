@@ -46,6 +46,12 @@ pub enum ToastAction {
     OpenDraft(u64),
     /// Opens a link in the browser.
     Open(String),
+    /// Shows the notes of the releases an update installed.
+    WhatsNew {
+        from: String,
+        to: String,
+        url: String,
+    },
 }
 
 impl ToastAction {
@@ -57,6 +63,7 @@ impl ToastAction {
             Self::RestoreDraft => "Restore",
             Self::OpenDraft(_) => "Open draft",
             Self::Open(_) => "Open",
+            Self::WhatsNew { .. } => "What\u{2019}s new",
         }
     }
 }

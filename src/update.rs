@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 mod bundle;
 mod cache;
+pub(crate) mod changelog;
 #[cfg(all(target_os = "macos", feature = "desktop"))]
 mod desktop;
 mod eligibility;

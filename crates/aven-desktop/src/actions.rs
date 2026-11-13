@@ -473,6 +473,12 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("up", MoveUp, Some("Dialog && Help")),
         KeyBinding::new("pagedown", HelpPageDown, Some("Dialog && Help")),
         KeyBinding::new("pageup", HelpPageUp, Some("Dialog && Help")),
+        KeyBinding::new("j", MoveDown, Some("Dialog && Notes")),
+        KeyBinding::new("k", MoveUp, Some("Dialog && Notes")),
+        KeyBinding::new("down", MoveDown, Some("Dialog && Notes")),
+        KeyBinding::new("up", MoveUp, Some("Dialog && Notes")),
+        KeyBinding::new("pagedown", HelpPageDown, Some("Dialog && Notes")),
+        KeyBinding::new("pageup", HelpPageUp, Some("Dialog && Notes")),
         KeyBinding::new(
             secondary!("enter"),
             RunToastAction,

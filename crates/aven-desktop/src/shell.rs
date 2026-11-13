@@ -428,6 +428,8 @@ pub struct Root {
     pub(crate) note: Entity<Editor>,
     pub(crate) kid_input: Entity<Editor>,
     pub(crate) note_views: Vec<(Note, Entity<Editor>)>,
+    /// The release notes an update dialog shows.
+    pub(crate) update_notes: Option<crate::updates::NotesView>,
     pub(crate) detail_scroll: ScrollHandle,
     pub(crate) menu: Option<Menu>,
     pub(crate) display: Option<DisplayPop>,
@@ -561,6 +563,7 @@ impl Root {
             note,
             kid_input,
             note_views: Vec::new(),
+            update_notes: None,
             detail_scroll: ScrollHandle::new(),
             menu: None,
             display: None,
@@ -1059,6 +1062,9 @@ impl Root {
             Some(ToastAction::RestoreDraft) => self.restore_draft(window, cx),
             Some(ToastAction::OpenDraft(job)) => self.open_kept_draft(job, window, cx),
             Some(ToastAction::Open(url)) => cx.open_url(&url),
+            Some(ToastAction::WhatsNew { from, to, url }) => {
+                self.open_whats_new(from, to, url, window, cx)
+            }
             _ => {}
         }
         cx.notify();
@@ -1110,7 +1116,12 @@ impl Root {
         self.title_base = title;
     }
 
-    fn note_view(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<Editor> {
+    pub(crate) fn note_view(
+        &self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Editor> {
         let rendered = markdown::render(text);
         cx.new(|cx| {
             let mut editor = Editor::new(Mode::Multi, "", window, cx)
@@ -3189,6 +3200,7 @@ impl Root {
         self.arm_toast(cx);
         self.focus_sync_page(window, cx);
         self.focus_update_phase(window, cx);
+        self.sync_update_notes(window, cx);
         self.sync_welcome(window, cx);
         if self.welcome.is_some() {
             return self.render_welcome(window, cx).into_any_element();

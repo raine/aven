@@ -1,9 +1,6 @@
-use std::path::{Path, PathBuf};
-
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Size;
-use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
 use crate::tui::app::App;
@@ -12,56 +9,14 @@ use crate::tui::navigation::scroll_with_delta;
 use crate::tui::overlay::{
     ChangelogState, OverlayState, UpdateActionFocus, UpdateNotesState, UpdateOverlayState,
 };
+use crate::update::changelog::{
+    ChangelogCache, HISTORICAL_CHANGELOG_REF, cache_enabled, fetch_changelog, load_cache,
+    omit_empty_unreleased_section, save_cache,
+};
 
 const LOADING_MESSAGE: &str = "## Loading changelog…";
 const UNAVAILABLE_MESSAGE: &str =
     "## Changelog unavailable\n\nAven could not load the changelog from GitHub.";
-const CHANGELOG_URL_PREFIX: &str = "https://raw.githubusercontent.com/raine/aven";
-const HISTORICAL_CHANGELOG_REF: &str = "main";
-const CACHE_SCHEMA: u32 = 2;
-
-#[derive(Deserialize, Serialize)]
-struct ChangelogCache {
-    schema: u32,
-    historical: Option<String>,
-    release: Option<CachedReleaseChangelog>,
-}
-
-#[derive(Deserialize, Serialize)]
-struct CachedReleaseChangelog {
-    git_ref: String,
-    markdown: String,
-}
-
-impl ChangelogCache {
-    fn empty() -> Self {
-        Self {
-            schema: CACHE_SCHEMA,
-            historical: None,
-            release: None,
-        }
-    }
-
-    fn markdown(&self, git_ref: &str) -> Option<&str> {
-        if git_ref == HISTORICAL_CHANGELOG_REF {
-            self.historical.as_deref()
-        } else {
-            self.release
-                .as_ref()
-                .filter(|cached| cached.git_ref == git_ref)
-                .map(|cached| cached.markdown.as_str())
-        }
-    }
-
-    fn insert(&mut self, git_ref: String, markdown: String) {
-        if git_ref == HISTORICAL_CHANGELOG_REF {
-            self.historical = Some(markdown);
-        } else {
-            self.release = Some(CachedReleaseChangelog { git_ref, markdown });
-        }
-    }
-}
-
 pub(super) struct ChangelogController {
     fetch: Option<JoinHandle<Result<FetchedChangelog>>>,
     fetch_ref: Option<String>,
@@ -139,7 +94,12 @@ impl App {
             .cached
             .as_ref()
             .and_then(|cache| cache.markdown(git_ref))
-            .map(omit_empty_unreleased_section)
+            .map(|markdown| {
+                mark_installed_release(
+                    &omit_empty_unreleased_section(markdown),
+                    crate::update::CURRENT_VERSION,
+                )
+            })
     }
 
     fn start_changelog_fetch(&mut self, git_ref: String) {
@@ -151,9 +111,7 @@ impl App {
         }
         self.changelog.fetch_ref = Some(git_ref.clone());
         self.changelog.fetch = Some(tokio::spawn(async move {
-            let markdown = fetch_changelog(&git_ref)
-                .await
-                .map(|body| mark_installed_release(&body, crate::update::CURRENT_VERSION))?;
+            let markdown = fetch_changelog(&git_ref).await?;
             Ok(FetchedChangelog { git_ref, markdown })
         }));
     }
@@ -213,6 +171,7 @@ impl App {
         if cache_enabled() {
             save_cache(cache);
         }
+        let markdown = mark_installed_release(&markdown, crate::update::CURRENT_VERSION);
         if visible {
             match self.overlay.as_mut() {
                 Some(OverlayState::Changelog(state)) => {
@@ -280,72 +239,14 @@ pub(crate) fn changelog_dialog_size(terminal_size: Size) -> (u16, u16) {
     )
 }
 
-fn cache_path() -> Option<PathBuf> {
-    cache_base(
-        std::env::var_os("XDG_CACHE_HOME").as_deref(),
-        dirs::home_dir().as_deref(),
-    )
-    .map(|base| base.join("aven").join("changelog.json"))
-}
-
-fn cache_base(xdg_cache_home: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Option<PathBuf> {
-    xdg_cache_home
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home.map(|path| path.join(".cache")))
-}
-
-fn cache_enabled() -> bool {
-    !cfg!(test)
-}
-
-fn load_cache() -> Option<ChangelogCache> {
-    let contents = std::fs::read_to_string(cache_path()?).ok()?;
-    let cache = serde_json::from_str::<ChangelogCache>(&contents).ok()?;
-    (cache.schema == CACHE_SCHEMA).then_some(cache)
-}
-
-fn save_cache(cache: &ChangelogCache) {
-    let Some(path) = cache_path() else {
-        return;
-    };
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
-        return;
-    }
-    let Ok(mut file) = tempfile::NamedTempFile::new_in(parent) else {
-        return;
-    };
-    let Ok(json) = serde_json::to_vec(cache) else {
-        return;
-    };
-    use std::io::Write;
-    if file.write_all(&json).is_ok() {
-        let _ = file.persist(path);
-    }
-}
-
-async fn fetch_changelog(git_ref: &str) -> Result<String> {
-    let url = format!("{CHANGELOG_URL_PREFIX}/{git_ref}/CHANGELOG.md");
-    let response = crate::update::client()?
-        .get(url)
-        .send()
-        .await
-        .context("fetch changelog from GitHub")?
-        .error_for_status()
-        .context("GitHub returned an error for the changelog")?;
-    let source = response.text().await.context("read GitHub changelog")?;
-    parse_changelog(Some(&source))
-}
-
 fn mark_installed_release(markdown: &str, version: &str) -> String {
     let heading = format!("## v{version}");
     markdown
         .lines()
         .map(|line| {
-            if line == heading || line.starts_with(&format!("{heading} ")) {
+            let release = line == heading || line.starts_with(&format!("{heading} "));
+            // Caches written before badges were added on read hold them.
+            if release && !line.ends_with("`installed`") {
                 format!("{line}  `installed`")
             } else {
                 line.to_string()
@@ -355,128 +256,9 @@ fn mark_installed_release(markdown: &str, version: &str) -> String {
         .join("\n")
 }
 
-fn parse_changelog(source: Option<&str>) -> Result<String> {
-    let source = source.map(str::trim).filter(|source| !source.is_empty());
-    let Some(source) = source else {
-        bail!("changelog source is unavailable");
-    };
-
-    let body = if let Some(frontmatter) = source.strip_prefix("---\n") {
-        let Some((_, body)) = frontmatter.split_once("\n---\n") else {
-            bail!("changelog front matter is malformed");
-        };
-        body.trim()
-    } else {
-        source
-    };
-    let body = omit_empty_unreleased_section(body);
-
-    if body.is_empty() || !body.lines().any(|line| line.starts_with("## ")) {
-        bail!("changelog has no release sections");
-    }
-
-    Ok(body)
-}
-
-fn omit_empty_unreleased_section(markdown: &str) -> String {
-    let lines = markdown.lines().collect::<Vec<_>>();
-    let Some(start) = lines
-        .iter()
-        .position(|line| line.trim_end() == "## Unreleased")
-    else {
-        return markdown.to_string();
-    };
-    let end = lines[start + 1..]
-        .iter()
-        .position(|line| line.starts_with("## "))
-        .map_or(lines.len(), |offset| start + 1 + offset);
-    if lines[start + 1..end]
-        .iter()
-        .any(|line| !line.trim().is_empty())
-    {
-        return markdown.to_string();
-    }
-
-    lines[..start]
-        .iter()
-        .chain(&lines[end..])
-        .copied()
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn repository_changelog_keeps_each_entry_on_one_source_line() {
-        let wrapped_entry = include_str!("../../CHANGELOG.md")
-            .lines()
-            .find(|line| line.starts_with("  "));
-
-        assert!(
-            wrapped_entry.is_none(),
-            "changelog entry is source-wrapped: {wrapped_entry:?}"
-        );
-    }
-
-    #[test]
-    fn cache_keeps_historical_and_release_content_independently() {
-        let mut cache = ChangelogCache::empty();
-        cache.insert(
-            HISTORICAL_CHANGELOG_REF.to_string(),
-            "latest history".to_string(),
-        );
-        cache.insert("v2.0.0".to_string(), "release notes".to_string());
-
-        assert_eq!(
-            cache.markdown(HISTORICAL_CHANGELOG_REF),
-            Some("latest history")
-        );
-        assert_eq!(cache.markdown("v2.0.0"), Some("release notes"));
-
-        cache.insert("v3.0.0".to_string(), "next release".to_string());
-
-        assert_eq!(
-            cache.markdown(HISTORICAL_CHANGELOG_REF),
-            Some("latest history")
-        );
-        assert_eq!(cache.markdown("v2.0.0"), None);
-        assert_eq!(cache.markdown("v3.0.0"), Some("next release"));
-    }
-
-    #[test]
-    fn cached_changelog_omits_an_empty_unreleased_section() {
-        let cached = "## Unreleased\n\n## v0.1.19";
-
-        assert_eq!(omit_empty_unreleased_section(cached), "## v0.1.19");
-    }
-
-    #[test]
-    fn github_changelog_omits_an_empty_unreleased_section() {
-        let body = parse_changelog(Some(
-            "---\ntitle: Changelog\n---\n## Unreleased\n\n## v0.1.19",
-        ))
-        .unwrap();
-
-        assert_eq!(body, "## v0.1.19");
-    }
-
-    #[test]
-    fn github_changelog_keeps_an_unreleased_section_with_entries() {
-        let body = parse_changelog(Some(
-            "## Unreleased\n\n- Fix changelog rendering.\n\n## v0.1.19",
-        ))
-        .unwrap();
-
-        assert_eq!(
-            body,
-            "## Unreleased\n\n- Fix changelog rendering.\n\n## v0.1.19"
-        );
-    }
 
     #[test]
     fn installed_release_heading_gets_a_badge() {
@@ -487,21 +269,7 @@ mod tests {
 
         assert!(marked.contains("## v1.2.3 (2026-07-30)  `installed`"));
         assert!(!marked.lines().next().unwrap().contains("installed"));
-    }
-
-    #[test]
-    fn unavailable_and_malformed_sources_use_a_stable_fallback() {
-        for source in [
-            None,
-            Some(""),
-            Some("---\ntitle: Changelog"),
-            Some("# Notes"),
-        ] {
-            let markdown =
-                parse_changelog(source).unwrap_or_else(|_| UNAVAILABLE_MESSAGE.to_string());
-
-            assert_eq!(markdown, UNAVAILABLE_MESSAGE);
-        }
+        assert_eq!(mark_installed_release(&marked, "1.2.3"), marked);
     }
 
     #[test]
