@@ -648,7 +648,13 @@ pub fn render(source: &str) -> Rendered {
                 None => writer.inline_html(&html),
             },
             Event::InlineHtml(html) => writer.inline_html(&html),
-            Event::SoftBreak | Event::HardBreak => {
+            // A single newline in the source reads as a space, as on GitHub, so
+            // text wrapped at a fixed width flows to the view's width.
+            Event::SoftBreak => {
+                let style = writer.style.clone();
+                writer.push(" ", &style);
+            }
+            Event::HardBreak => {
                 writer.next_line(true);
                 writer.start_text();
             }
@@ -691,6 +697,14 @@ mod tests {
     }
 
     #[test]
+    fn soft_breaks_join_lines_and_hard_breaks_keep_them() {
+        assert_eq!(render("one\ntwo").text, "one two");
+        assert_eq!(render("- a\n  wrapped").text, "•  a wrapped");
+        assert_eq!(render("one  \ntwo").text, "one\ntwo");
+        assert_eq!(render("one\\\ntwo").text, "one\ntwo");
+    }
+
+    #[test]
     fn inline_styles_lose_their_marks() {
         let out = render("Some **bold**, *soft*, ~~gone~~ and `code`.");
         assert_eq!(out.text, "Some bold, soft, gone and \u{2009}code\u{2009}.");
@@ -707,15 +721,15 @@ mod tests {
         );
         assert_eq!(
             out.text,
-            "Title\nFirst\nline\n•  one\n•  two\n   ◦  deep\n1. a\n2. b\nsaid\n───\nlet a;\nlet b;"
+            "Title\nFirst line\n•  one\n•  two\n   ◦  deep\n1. a\n2. b\nsaid\n───\nlet a;\nlet b;"
         );
         assert!(styled(&out, "Title").bold);
         assert!(styled(&out, "said").dim);
         assert!(styled(&out, "let b").code);
         // Lists and code hold together, paragraphs do not.
-        assert!(out.tight.contains(&1));
-        assert!(out.tight.contains(&3));
-        assert!(!out.tight.contains(&0));
+        assert!(out.tight.contains(&2));
+        assert!(out.tight.contains(&9));
+        assert!(!out.tight.contains(&1));
     }
 
     #[test]
@@ -760,7 +774,7 @@ mod tests {
 
     #[test]
     fn a_wrapping_quote_holds_all_its_lines() {
-        let out = render("> ```\n> a\n>\n> b\n> ```\n>\n> one\ntwo");
+        let out = render("> ```\n> a\n>\n> b\n> ```\n>\n> one\\\ntwo");
         assert_eq!(out.text, "a\n\nb\none\ntwo");
         assert_eq!(out.quotes[0].lines, 0..5);
     }
@@ -898,7 +912,7 @@ mod tests {
     #[test]
     fn task_items_swap_their_bullet_for_a_checkbox() {
         let out =
-            render("- [ ] open\n- [x] done\n- plain\n  - [X] deep\n    wraps\n\n1. [ ] first");
+            render("- [ ] open\n- [x] done\n- plain\n  - [X] deep\\\n    wraps\n\n1. [ ] first");
         assert_eq!(
             out.text,
             "☐  open\n☑  done\n•  plain\n   ☑  deep\nwraps\n1. ☐  first"
@@ -932,7 +946,7 @@ mod tests {
     #[test]
     fn list_columns_distinguish_markers_from_text_and_keep_continuations() {
         let out = render(
-            "- **first**\n  continued\n  - nested\n\n  another paragraph\n\n10. ten\n11. eleven\n\n- [ ] open\n- [x] done\n  - [x] nested check\n    continued check\n\n1. [ ] numbered check\n\nOutside",
+            "- **first**\\\n  continued\n  - nested\n\n  another paragraph\n\n10. ten\n11. eleven\n\n- [ ] open\n- [x] done\n  - [x] nested check\\\n    continued check\n\n1. [ ] numbered check\n\nOutside",
         );
         let markers: Vec<_> = out
             .lists
@@ -975,7 +989,7 @@ mod tests {
     #[test]
     fn list_metadata_does_not_treat_literal_markers_as_lists() {
         let out = render(
-            "```\n• literal\n1. literal\n```\n\n> - [x] [linked](https://example.com)\n>   continued\n\nOutside",
+            "```\n• literal\n1. literal\n```\n\n> - [x] [linked](https://example.com)\\\n>   continued\n\nOutside",
         );
         assert_eq!(out.lists.len(), 2);
         assert_eq!(out.lists[0].line, 2);

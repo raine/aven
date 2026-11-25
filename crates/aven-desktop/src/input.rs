@@ -2529,7 +2529,7 @@ mod list_layout_tests {
     fn list_bodies_and_continuations_share_a_column_inside_quotes() {
         for marker in ["-", "10.", "- [ ]", "- [x]", "10. [ ]"] {
             let rendered =
-                crate::markdown::render(&format!("> {marker} first line\n>    continuation"));
+                crate::markdown::render(&format!("> {marker} first line\\\n>    continuation"));
             let widths = [px(40.)];
             let mut offset = 0;
             for (ix, line) in rendered.text.lines().enumerate() {

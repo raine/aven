@@ -6,6 +6,7 @@ description: Release notes for aven.
 ## Unreleased
 
 - Breaking: The `aven` crate on crates.io is no longer updated. Install from release binaries, install scripts, Homebrew, Nix, or a Git release tag instead; see [Getting started](https://aventasks.dev/getting-started/).
+- Fix: Aven Desktop joins lines of a Markdown paragraph into flowing text, as GitHub does, so descriptions written with hard-wrapped lines no longer break mid-sentence. End a line with a backslash or two spaces to keep a line break.
 
 ## v0.1.56 (2026-11-12)
 
