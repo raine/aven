@@ -721,8 +721,16 @@ mod tests {
             || async move {
                 for entry in fs::read_dir(std::env::temp_dir()).unwrap().flatten() {
                     let name = entry.file_name();
-                    if name.to_string_lossy().starts_with(".aven-") {
-                        observed.lock().unwrap().push(mode(&entry.path()));
+                    // Concurrent test processes share the temp directory and
+                    // may remove their own entries mid-scan.
+                    if name.to_string_lossy().starts_with(".aven-")
+                        && let Ok(metadata) = fs::symlink_metadata(entry.path())
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        observed
+                            .lock()
+                            .unwrap()
+                            .push(metadata.permissions().mode() & 0o777);
                     }
                 }
                 Ok(())
