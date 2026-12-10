@@ -175,12 +175,10 @@ fn write_object_atomically(path: &Path, bytes: &[u8]) -> Result<bool> {
             .tempfile_in(parent)
             .context("could not create attachment staging file")?;
         std::io::Write::write_all(&mut temp, bytes)?;
-        temp.as_file().sync_all()?;
+        crate::durable::sync(temp.as_file())?;
         match temp.persist_noclobber(path) {
             Ok(_) => {
-                if let Err(error) =
-                    fs::File::open(parent).and_then(|directory| directory.sync_all())
-                {
+                if let Err(error) = crate::durable::sync_dir(parent) {
                     let _ = fs::remove_file(path);
                     return Err(error.into());
                 }

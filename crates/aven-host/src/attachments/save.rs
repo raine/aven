@@ -98,7 +98,7 @@ fn copy_without_overwrite(source: &Path, destination: &Path) -> Result<(), Attac
     };
     let copy_result = fs::File::open(source)
         .and_then(|mut input| io::copy(&mut input, &mut output))
-        .and_then(|_| output.sync_all());
+        .and_then(|_| aven_core::durable::sync(&output));
     if copy_result.is_err() {
         drop(output);
         let _ = fs::remove_file(destination);

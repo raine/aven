@@ -5,6 +5,7 @@ pub mod choices;
 pub mod data_safety;
 pub mod db;
 pub mod diagnostics;
+pub mod durable;
 mod epic_membership;
 mod error;
 pub mod ids;

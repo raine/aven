@@ -381,7 +381,7 @@ fn write_app_entries(root: &Path, entries: &[AppEntry]) -> Result<()> {
                     .open(&path)
                     .with_context(|| format!("create {}", path.display()))?;
                 file.write_all(bytes)
-                    .and_then(|()| file.sync_all())
+                    .and_then(|()| aven_core::durable::sync(&file))
                     .with_context(|| format!("write {}", path.display()))?;
             }
         }

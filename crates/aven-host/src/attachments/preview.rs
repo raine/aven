@@ -89,7 +89,7 @@ fn ensure_preview_blocking(blob_dir: &Path, source_hash: &str) -> Result<PathBuf
     let mut temp = tempfile::NamedTempFile::new_in(parent)
         .context("could not create attachment preview file")?;
     std::io::Write::write_all(&mut temp, &validated.bytes)?;
-    temp.as_file().sync_all()?;
+    aven_core::durable::sync(temp.as_file())?;
     temp.persist(&preview)
         .map_err(|error| error.error)
         .context("could not replace attachment preview")?;

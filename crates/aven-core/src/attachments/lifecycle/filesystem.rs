@@ -140,7 +140,7 @@ fn sync_parent(path: &Path) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("attachment move target has no parent"))?;
-    fs::File::open(parent)?.sync_all()
+    crate::durable::sync_dir(parent)
 }
 
 fn finish_file_move(source: &Path, target: &Path) -> Result<FileMove> {
@@ -171,7 +171,7 @@ fn copy_file_without_replacing(source: &Path, target: &Path) -> Result<FileMove>
         .prefix(".aven-move-")
         .tempfile_in(parent)?;
     io::copy(&mut source_file, &mut staging)?;
-    staging.as_file().sync_all()?;
+    crate::durable::sync(staging.as_file())?;
     match staging.persist_noclobber(target) {
         Ok(_) => finish_file_move(source, target),
         Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {

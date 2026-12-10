@@ -175,7 +175,7 @@ impl InstallationGuard {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             result => result?,
         }
-        File::open(self.marker.parent().context("missing marker parent")?)?.sync_all()?;
+        crate::durable::sync_dir(self.marker.parent().context("missing marker parent")?)?;
         Ok(())
     }
 
@@ -190,8 +190,8 @@ impl InstallationGuard {
             .create_new(true)
             .open(&self.marker)?;
         file.write_all(b"aven-e2ee-denial-only-v1\n")?;
-        file.sync_all()?;
-        File::open(self.marker.parent().context("missing marker parent")?)?.sync_all()?;
+        crate::durable::sync(&file)?;
+        crate::durable::sync_dir(self.marker.parent().context("missing marker parent")?)?;
         Ok(())
     }
 }

@@ -152,9 +152,7 @@ where
     encoder
         .finish()
         .context("could not finish backup compression")?;
-    tmp.as_file()
-        .sync_all()
-        .context("could not flush backup archive")?;
+    crate::durable::sync(tmp.as_file()).context("could not flush backup archive")?;
     tmp.persist(output)
         .with_context(|| format!("could not replace {}", output.display()))?;
     Ok(())
@@ -227,7 +225,7 @@ pub(super) async fn restore_backup_archive(
     std::io::copy(&mut fs::File::open(&database_path)?, db_tmp.as_file_mut())
         .with_context(|| format!("could not copy {}", database_path.display()))?;
     db_tmp.as_file_mut().flush()?;
-    db_tmp.as_file().sync_all()?;
+    crate::durable::sync(db_tmp.as_file())?;
     if blob_dir.exists() {
         fs::remove_dir_all(blob_dir).context("could not replace attachment object directory")?;
     }

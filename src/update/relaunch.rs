@@ -105,7 +105,7 @@ fn write_marker(path: &Path, update: &PendingUpdate) -> Result<()> {
     let parent = path.parent().context("update record has no directory")?;
     let mut file = tempfile::NamedTempFile::new_in(parent).context("stage update record")?;
     serde_json::to_writer(&mut file, update).context("write update record")?;
-    file.as_file().sync_all().context("sync update record")?;
+    aven_core::durable::sync(file.as_file()).context("sync update record")?;
     file.persist(path)
         .map_err(|error| error.error)
         .context("save update record")?;

@@ -232,7 +232,7 @@ fn stage_binary(target: &Path, binary: &[u8]) -> Result<tempfile::NamedTempFile>
         .as_file()
         .set_permissions(std::fs::Permissions::from_mode(0o755))
         .context("make staged update executable")?;
-    staged.as_file().sync_all().context("sync staged update")?;
+    aven_core::durable::sync(staged.as_file()).context("sync staged update")?;
     Ok(staged)
 }
 

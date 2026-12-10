@@ -136,7 +136,7 @@ pub async fn restore_database_file(target: &Path, source: &Path) -> Result<PathB
         .with_context(|| format!("could not stage {}", target.display()))?;
     std::io::copy(&mut fs::File::open(source)?, staging.as_file_mut())
         .with_context(|| format!("could not copy {}", source.display()))?;
-    staging.as_file().sync_all()?;
+    crate::durable::sync(staging.as_file())?;
     detach_backup_snapshot(staging.path()).await?;
     for sidecar in [wal_path(target), shm_path(target)] {
         if sidecar.exists() {

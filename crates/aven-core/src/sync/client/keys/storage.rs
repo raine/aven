@@ -358,8 +358,7 @@ fn sync_parent(path: &Path) -> StoreResult<()> {
     let parent = path
         .parent()
         .ok_or_else(|| error(ProtectedLocalKeyStoreErrorKind::WriteFailed))?;
-    File::open(parent)
-        .and_then(|directory| directory.sync_all())
+    crate::durable::sync_dir(parent)
         .map_err(|_| error(ProtectedLocalKeyStoreErrorKind::WriteFailed))
 }
 
@@ -409,16 +408,11 @@ fn write_restricted_new(path: &Path, alternate: Option<&Path>, bytes: &[u8]) -> 
         .as_file_mut()
         .write_all(bytes)
         .map_err(|source| write_failure("stage_write", source))?;
-    staged
-        .as_file()
-        .sync_all()
-        .map_err(|source| write_failure("stage_sync", source))?;
+    crate::durable::sync(staged.as_file()).map_err(|source| write_failure("stage_sync", source))?;
     publish_new(staged, path, alternate)
         .map_err(|source| write_failure("stage_persist", source))?;
-    File::open(parent)
-        .map_err(|source| write_failure("parent_open", source))?
-        .sync_all()
-        .map_err(|source| write_failure("parent_sync", source))
+    let directory = File::open(parent).map_err(|source| write_failure("parent_open", source))?;
+    crate::durable::sync(&directory).map_err(|source| write_failure("parent_sync", source))
 }
 
 fn publish_new(

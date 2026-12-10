@@ -233,7 +233,7 @@ fn save_cache(cache: &UpdateCache) {
     let Ok(json) = serde_json::to_vec(&value) else {
         return;
     };
-    if file.write_all(&json).is_err() || file.as_file().sync_all().is_err() {
+    if file.write_all(&json).is_err() || aven_core::durable::sync(file.as_file()).is_err() {
         return;
     }
     let _ = file.persist(path);

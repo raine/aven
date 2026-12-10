@@ -59,6 +59,11 @@ and opens the copy through `Database::open`. The template omits
 behavior: migrations, historical schemas, WAL handling, backups, restores, or
 installation identity.
 
+Flush files and directories with `aven_core::durable::sync` and `sync_dir`, not
+`File::sync_all`. On macOS `sync_all` drains the drive's write cache and
+serializes every process writing to the disk; test builds use plain `fsync`
+through these helpers, which more than halves the full suite's time there.
+
 ## Container packaging
 
 Build the checked-out source and exercise the real container on your host's
