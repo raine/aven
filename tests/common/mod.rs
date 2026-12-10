@@ -224,8 +224,63 @@ pub fn wake_listener(db: &Path, timeout: Duration) -> UnixDatagram {
     socket
 }
 
+/// The `aven` binary under test.
+///
+/// On macOS, cargo replaces `CARGO_BIN_EXE_aven` with a new file on every
+/// invocation, even when nothing changed, and the system assesses each new
+/// executable on its first run, which takes seconds for this binary. Tests
+/// therefore run a copy that stays the same file while the binary's size and
+/// modification time stay the same.
 pub fn bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_aven"))
+    static BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| {
+        let built = PathBuf::from(env!("CARGO_BIN_EXE_aven"));
+        if cfg!(target_os = "macos") {
+            stable_copy(&built).unwrap_or(built)
+        } else {
+            built
+        }
+    })
+    .clone()
+}
+
+fn stable_copy(built: &Path) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let metadata = std::fs::metadata(built)?;
+    let modified = metadata
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(std::io::Error::other)?
+        .as_nanos();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("aven-bin");
+    let name = format!("aven-{}-{modified}", metadata.len());
+    let stable = dir.join(&name);
+    if stable.exists() {
+        return Ok(stable);
+    }
+    std::fs::create_dir_all(&dir)?;
+    let staged = tempfile::Builder::new()
+        .prefix(".aven-")
+        .tempfile_in(&dir)?;
+    std::fs::copy(built, staged.path())?;
+    std::fs::set_permissions(staged.path(), std::fs::Permissions::from_mode(0o755))?;
+    // A concurrent test process may have published the same copy first.
+    if let Err(error) = staged.persist_noclobber(&stable)
+        && error.error.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(error.error);
+    }
+    for entry in std::fs::read_dir(&dir)?.flatten() {
+        let other = entry.file_name();
+        if other
+            .to_str()
+            .is_some_and(|other| other.starts_with("aven-") && other != name)
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    Ok(stable)
 }
 
 pub fn command() -> Command {

@@ -64,6 +64,10 @@ Flush files and directories with `aven_core::durable::sync` and `sync_dir`, not
 serializes every process writing to the disk; test builds use plain `fsync`
 through these helpers, which more than halves the full suite's time there.
 
+Integration tests start `aven` through `tests/common::bin()`. On macOS it runs a
+copy that stays the same file between cargo invocations, because the system
+assesses every new executable on first run, which takes seconds for `aven`.
+
 ## Container packaging
 
 Build the checked-out source and exercise the real container on your host's
