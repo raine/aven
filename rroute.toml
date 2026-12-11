@@ -19,8 +19,8 @@ excludes = ["history", ".env"]
 
 [routes.format-check]
 argv = ["checkle", "run", "format-check"]
-remote_argv = ["checkle", "run", "--log-dir", "target/check-logs/remote-format", "format-check"]
+remote_argv = ["checkle", "--log-dir", ".rroute-format-check-logs", "run", "format-check"]
 cwd = "root"
 remote_env = { RUSTUP_TOOLCHAIN = "1.98.1" }
-pull = ["target/check-logs/remote-format/"]
+pull = [".rroute-format-check-logs/"]
 excludes = ["history", ".env"]

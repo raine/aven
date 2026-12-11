@@ -42,7 +42,11 @@ Each remote Checkle run in `fast-readonly` gets a fresh directory under
 checks fail. A failed tool preflight produces no logs for that run, and prior
 runs remain in their own local directories. A custom `--log-dir` is pulled
 only when it points inside `.rroute-fast-readonly-logs/` on the worker.
-The `format-check` route pulls its logs to `target/check-logs/remote-format/`.
+The `format-check` route pulls its default log to `.rroute-format-check-logs/`
+on success or failure. A custom `--log-dir` is pulled only when it points
+inside `.rroute-format-check-logs/` on the worker. When the default directory
+is absent, rroute can warn about the missing pull source and still return
+Checkle's exit status.
 
 The Git pre-commit hook always runs its checks locally against the staged
 contents. When run directly, `just pre-commit` and `just check` use the routing

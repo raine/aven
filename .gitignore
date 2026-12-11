@@ -1,5 +1,6 @@
 target/
 /.rroute-fast-readonly-logs/
+/.rroute-format-check-logs/
 .aven/
 .envrc
 node_modules/
