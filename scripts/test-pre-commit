@@ -12,6 +12,7 @@ cat >"$tmp/bin/just" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "$1" == pre-commit ]]
+[[ "$RROUTE" == 0 ]]
 [[ "$(cat unstaged)" == original ]]
 [[ ! -e untracked ]]
 sleep .3
@@ -22,6 +23,7 @@ exit "${FIXTURE_CHECK_STATUS:-0}"
 MOCK
 chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH"
+export RROUTE=1 RROUTE_HOST=-invalid-worker.invalid
 git -C "$tmp/repo" init -q -b fixture
 git -C "$tmp/repo" config core.excludesFile /dev/null
 git -C "$tmp/repo" config user.name Fixture

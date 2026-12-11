@@ -32,13 +32,16 @@ RROUTE=0 just check-fast-readonly
 RROUTE=1 RROUTE_HOST=linux-builder just check-fast-readonly
 ```
 
-Automatic mode falls back to local checks when rroute is unavailable, when
-dispatch fails, or when the worker lacks a usable cargo-machete for the
-read-only group. A remote check failure fails the recipe. When log transfer
-succeeds, remote logs appear under `target/check-logs/remote-*/`. The Git-dependent
-migration check in `just pre-commit` and `just check` runs in the original
-checkout after the read-only checks pass. Clippy and tests run on the invoking
-machine.
+Automatic mode falls back to local checks when rroute is unavailable or
+dispatch fails. The `fast-readonly` route also falls back in automatic mode
+when the worker lacks a usable Checkle or cargo-machete. A remote check
+failure fails the recipe. When log transfer succeeds, remote logs appear
+under `target/check-logs/remote-*/`.
+
+The Git pre-commit hook always runs its checks locally against the staged
+contents. When run directly, `just pre-commit` and `just check` use the routing
+settings for the read-only checks and run migration ordering in the original
+checkout after those checks pass. Clippy and tests run on the invoking machine.
 
 ## Test quality
 

@@ -1,12 +1,23 @@
 [routes.fast-readonly]
 argv = ["checkle", "run", "fast-readonly"]
 remote_argv = ["bash", "-ec", '''
+if ! checkle --version >/dev/null 2>&1; then
+    echo "fast-readonly: checkle is unavailable on the rroute worker" >&2
+    exit 78
+fi
 if ! cargo-machete --version >/dev/null 2>&1; then
     echo "fast-readonly: cargo-machete is unavailable on the rroute worker" >&2
     exit 78
 fi
-exec checkle run --log-dir target/check-logs/remote-fast-readonly fast-readonly
-''']
+status=0
+checkle --log-dir target/check-logs/remote-fast-readonly run fast-readonly "$@" || status=$?
+# Reserve 78 for worker provisioning failures.
+if [[ $status == 78 ]]; then
+    echo "fast-readonly: checkle exited 78" >&2
+    exit 1
+fi
+exit "$status"
+''', "fast-readonly"]
 cwd = "root"
 remote_env = { RUSTUP_TOOLCHAIN = "1.98.1" }
 pull = ["target/check-logs/remote-fast-readonly/"]
