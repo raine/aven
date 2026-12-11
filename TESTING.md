@@ -33,10 +33,16 @@ RROUTE=1 RROUTE_HOST=linux-builder just check-fast-readonly
 ```
 
 Automatic mode falls back to local checks when rroute is unavailable or
-dispatch fails. The `fast-readonly` route also falls back in automatic mode
-when the worker lacks a usable Checkle or cargo-machete. A remote check
-failure fails the recipe. When log transfer succeeds, remote logs appear
-under `target/check-logs/remote-*/`.
+dispatch fails before the remote command starts. Once `fast-readonly` starts
+on the worker, a missing or unusable Checkle or cargo-machete fails the route
+with status 78. When Checkle runs, the route returns its exit status as-is.
+
+Each remote Checkle run in `fast-readonly` gets a fresh directory under
+`.rroute-fast-readonly-logs/`. The route pulls those default logs even when
+checks fail. A failed tool preflight produces no logs for that run, and prior
+runs remain in their own local directories. A custom `--log-dir` is pulled
+only when it points inside `.rroute-fast-readonly-logs/` on the worker.
+The `format-check` route pulls its logs to `target/check-logs/remote-format/`.
 
 The Git pre-commit hook always runs its checks locally against the staged
 contents. When run directly, `just pre-commit` and `just check` use the routing
