@@ -20,6 +20,26 @@ names containing the same text. `test-target` runs the named integration-test
 target; target names use Rust/Cargo naming, such as `cli_local` for
 `tests/cli_local.rs`.
 
+## Route read-only checks
+
+`just check-fast-readonly` and `just format-check` run locally by default.
+Set `RROUTE_HOST` to an SSH alias for an rroute worker with Checkle,
+cargo-machete, and the Rust toolchain from `rroute.toml`, including rustfmt.
+
+```sh
+RROUTE_HOST=linux-builder just check-fast-readonly
+RROUTE=0 just check-fast-readonly
+RROUTE=1 RROUTE_HOST=linux-builder just check-fast-readonly
+```
+
+Automatic mode falls back to local checks when rroute is unavailable, when
+dispatch fails, or when the worker lacks a usable cargo-machete for the
+read-only group. A remote check failure fails the recipe. When log transfer
+succeeds, remote logs appear under `target/check-logs/remote-*/`. The Git-dependent
+migration check in `just pre-commit` and `just check` runs in the original
+checkout after the read-only checks pass. Clippy and tests run on the invoking
+machine.
+
 ## Test quality
 
 A useful test adds independent information. Ask whether a plausible wrong

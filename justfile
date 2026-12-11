@@ -7,12 +7,25 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Run the fast local read-only check set
+# Run read-only checks, migration ordering, and native Clippy
 check: check-fast-readonly migration-order clippy
 
 # Run cheap read-only checks in parallel
-check-fast-readonly:
-    @checkle run fast-readonly
+check-fast-readonly: (_portable-check "fast-readonly")
+
+[private]
+_portable-check name:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ ${RROUTE:-auto} == 0 || ${RROUTE_SIDE:-} == local || ${RROUTE_SIDE:-} == remote ||
+          ( ${RROUTE:-auto} == auto && -z ${RROUTE_HOST:-} ) ]]; then
+        exec checkle run "$1"
+    fi
+    if [[ ${RROUTE:-auto} == auto ]] && ! command -v rroute >/dev/null; then
+        echo "rroute is unavailable; running checks locally" >&2
+        exec checkle run "$1"
+    fi
+    exec rroute run "$1"
 
 # Check migration filenames and branch ordering
 migration-order:
@@ -72,8 +85,7 @@ format:
     @scripts/quiet-check format cargo fmt --all
 
 # Check Rust formatting without changing files
-format-check:
-    @checkle run format-check
+format-check: (_portable-check "format-check")
 
 # Run clippy and fail on any warnings
 clippy:

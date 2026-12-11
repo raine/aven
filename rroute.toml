@@ -1,0 +1,23 @@
+[routes.fast-readonly]
+argv = ["checkle", "run", "fast-readonly"]
+remote_argv = ["bash", "-ec", '''
+if ! cargo-machete --version >/dev/null 2>&1; then
+    echo "fast-readonly: cargo-machete is unavailable on the rroute worker" >&2
+    exit 78
+fi
+exec checkle run --log-dir target/check-logs/remote-fast-readonly fast-readonly
+''']
+cwd = "root"
+remote_env = { RUSTUP_TOOLCHAIN = "1.98.1" }
+pull = ["target/check-logs/remote-fast-readonly/"]
+skip_pull_exit_codes = [78]
+retry_exit_codes = [78]
+excludes = ["history", ".env"]
+
+[routes.format-check]
+argv = ["checkle", "run", "format-check"]
+remote_argv = ["checkle", "run", "--log-dir", "target/check-logs/remote-format", "format-check"]
+cwd = "root"
+remote_env = { RUSTUP_TOOLCHAIN = "1.98.1" }
+pull = ["target/check-logs/remote-format/"]
+excludes = ["history", ".env"]
