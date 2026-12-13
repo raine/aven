@@ -127,8 +127,9 @@ aven skill install
 
 For repositories where agents should start with live task context, configure automatic priming so the agent session receives `aven prime` output at startup.
 
-See [Work with agents](/agents/) for automatic priming, Claude Code hook setup,
-chat integrations, example prompts, and handoff notes.
+See [Work with agents](/agents/) for automatic priming in Claude Code,
+[Codex](/agents/#codex), and Pi, plus chat integrations, example prompts,
+and handoff notes.
 
 ## Phone apps
 

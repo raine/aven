@@ -62,6 +62,39 @@ Add a `SessionStart` hook to `~/.claude/settings.json`:
 }
 ```
 
+### Codex
+
+Add this hook to `~/.codex/hooks.json` for all projects, or to
+`.codex/hooks.json` in a single repository. If you already have
+`SessionStart` hooks, append the matcher object to the existing array.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "aven prime",
+            "additionalContextLimit": 8192
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Open Codex in the repository and use `/hooks` to review and trust
+`aven prime`. Start a new session to load the primer. Codex also refreshes
+it when you resume or clear a session.
+
+Codex reads the command's standard output as context. The higher token limit
+leaves room for the task list after the CLI instructions. If the output is
+still too long, try `aven prime --limit 20` and review the changed hook again.
+
 ### Pi
 
 [Pi](https://pi.dev) extensions in `~/.pi/agent/extensions/` apply globally.
