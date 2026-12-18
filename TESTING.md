@@ -4,6 +4,27 @@ Use focused checks while iterating, then hand off each affected package. Run the
 full gate once on the integrated tree; this routing is a starting heuristic, not
 automatic diff-based selection.
 
+## Linux worker
+
+With `rroute` installed and the `cachy-remote` SSH alias or `RROUTE_HOST` set,
+Just routes formatting checks, static analysis, Clippy, type checks, tests
+(including focused tests and profiling), and SQLx validation to Linux.
+The worker needs Just, the Rust toolchain in `rroute.toml` with Clippy and
+rustfmt, Checkle, cargo-nextest, cargo-machete, cargo-deny and sqlx-cli.
+
+Automatic routing can fall back locally before dispatch. A failed remote
+check still fails the recipe. Use `RROUTE=1` to require the worker or
+`RROUTE=0` for native checks, especially for macOS-only code:
+
+```sh
+RROUTE=1 just test-lib aven-core sync::
+RROUTE=0 just clippy
+```
+
+Git history checks, SQLx change detection and the Git pre-commit hook stay
+local. Commands that update source files or produce native builds also run
+locally.
+
 ## Focused iteration
 
 Focused tests use the full suite's `SQLX_OFFLINE=true` and `target/test`

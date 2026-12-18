@@ -7,18 +7,25 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Run read-only checks, migration ordering, and native Clippy
+# Run read-only checks, migration ordering, and Clippy
 check: check-fast-readonly migration-order clippy
 
 # Run cheap read-only checks in parallel
 check-fast-readonly: (_portable-check "fast-readonly")
 
 [private]
-_portable-check name:
+_portable-check name *args:
     #!/usr/bin/env bash
     set -euo pipefail
+    run_local() {
+        case "$1" in
+            rust) shift; exec just "$@" ;;
+            checkle) shift; exec checkle run "$@" ;;
+            *) exec checkle run "$@" ;;
+        esac
+    }
     if [[ ${RROUTE:-auto} == 0 || ${RROUTE_SIDE:-} == local || ${RROUTE_SIDE:-} == remote ]]; then
-        exec checkle run "$1"
+        run_local "$@"
     fi
     has_alias() {
         local host
@@ -32,13 +39,13 @@ _portable-check name:
         export RROUTE_WAKE_RELAY=wake-relay
     fi
     if [[ ${RROUTE:-auto} == auto && -z ${RROUTE_HOST:-} ]]; then
-        exec checkle run "$1"
+        run_local "$@"
     fi
     if [[ ${RROUTE:-auto} == auto ]] && ! command -v rroute >/dev/null; then
         echo "rroute is unavailable; running checks locally" >&2
-        exec checkle run "$1"
+        run_local "$@"
     fi
-    exec rroute run "$1"
+    exec rroute run "$1" -- "${@:2}"
 
 # Check migration filenames and branch ordering
 migration-order:
@@ -101,8 +108,7 @@ format:
 format-check: (_portable-check "format-check")
 
 # Run clippy and fail on any warnings
-clippy:
-    @checkle run clippy
+clippy: (_portable-check "checkle" "clippy")
 
 # Auto-fix clippy warnings
 clippy-fix:
@@ -113,7 +119,9 @@ build:
     @scripts/quiet-check build cargo build --locked
 
 # Type-check all targets without producing final artifacts
-check-types:
+check-types: (_portable-check "rust" "_check-types")
+
+_check-types:
     @scripts/quiet-check check-types cargo check --all-targets --locked
 
 # Compile the committed Aven.app icon resources from macos/Aven.icon (needs Xcode 26)
@@ -188,24 +196,28 @@ public-tooling-test:
     scripts/test-workmux-environment
 
 # Run tests
-test:
-    @checkle run tests
+test: (_portable-check "checkle" "tests")
 
 # Run tests with the same environment and target directory as the full suite
 _test *ARGS:
-    env SQLX_OFFLINE=true cargo nextest run --target-dir target/test --locked --no-fail-fast --status-level fail {{ARGS}}
+    @just _portable-check rust _nextest --status-level fail "$@"
+
+_nextest *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    exec env SQLX_OFFLINE=true cargo nextest run --target-dir target/test --locked --no-fail-fast "$@"
 
 # Run library tests matching a test-name filter
 test-lib package filter:
-    just _test --package {{package}} --lib {{filter}}
+    @just _test --package "$1" --lib "$2"
 
 # Run one integration-test target
 test-target package target:
-    just _test --package {{package}} --test {{target}}
+    @just _test --package "$1" --test "$2"
 
 # Run all non-documentation test targets in one package
 test-package package:
-    just _test --package {{package}} --all-targets
+    @just _test --package "$1" --all-targets
 
 # Run a fuzz target on stable Rust; `just fuzz --list` names them
 fuzz target *ARGS:
@@ -213,10 +225,12 @@ fuzz target *ARGS:
 
 # Report passing tests that take longer than one second
 profile-tests *ARGS:
-    env SQLX_OFFLINE=true cargo nextest run --target-dir target/test --locked --no-fail-fast --profile slow-tests {{ARGS}}
+    @just _portable-check rust _nextest --profile slow-tests "$@"
 
 # Lint every target in one package
-_clippy-package package:
+_clippy-package package: (_portable-check "rust" "_lint" package)
+
+_lint package:
     @scripts/quiet-check "clippy {{package}}" cargo clippy --message-format=json --target-dir target/clippy --package {{package}} --all-targets -- -D warnings -D clippy::all
 
 # Run the package handoff checks
@@ -236,7 +250,9 @@ sqlx-prepare:
     (cd crates/aven-core && DATABASE_URL="sqlite://$db" cargo sqlx prepare -- --lib)
 
 # Check sqlx offline query metadata
-sqlx-check:
+sqlx-check: (_portable-check "rust" "_sqlx-check")
+
+_sqlx-check:
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p target
@@ -251,8 +267,7 @@ sqlx-check-if-needed:
     @scripts/sqlx-check-if-needed
 
 # Run installed static analysis tools
-static-analysis:
-    @checkle run static-analysis
+static-analysis: (_portable-check "checkle" "static-analysis")
 
 # Install release binary globally from local source and restart the local daemon when sync is enabled
 # On macOS, installs Aven.app so notifications and Login Items show Aven

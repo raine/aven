@@ -1,4 +1,5 @@
 target/
+/.rroute-rust-logs/
 /.rroute-fast-readonly-logs/
 /.rroute-format-check-logs/
 .aven/

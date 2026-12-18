@@ -1,3 +1,27 @@
+[routes.rust]
+argv = ["just"]
+cwd = "root"
+remote_env = { RUSTUP_TOOLCHAIN = "1.98.1" }
+forward_env = ["RUST_BACKTRACE", "RUST_LOG", "NEXTEST_TEST_THREADS"]
+excludes = ["history", ".env"]
+
+[routes.checkle]
+argv = ["checkle", "run"]
+remote_argv = ["bash", "-ec", '''
+mkdir -- .rroute-rust-logs
+if [[ $1 == static-analysis ]]; then
+    cargo-deny --version
+    cargo-machete --version
+fi
+log_dir=$(mktemp -d .rroute-rust-logs/run.XXXXXXXX)
+exec checkle --log-dir "$log_dir" run "$@"
+''', "checkle"]
+cwd = "root"
+remote_env = { RUSTUP_TOOLCHAIN = "1.98.1" }
+forward_env = ["RUST_BACKTRACE", "RUST_LOG", "NEXTEST_TEST_THREADS"]
+pull = [".rroute-rust-logs/"]
+excludes = ["history", ".env"]
+
 [routes.fast-readonly]
 argv = ["checkle", "run", "fast-readonly"]
 remote_argv = ["bash", "-ec", '''
