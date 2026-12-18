@@ -1,3 +1,6 @@
+mod management;
+use management::{GraphInverse, Management, ProjectInverse};
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::{Result, ensure};
@@ -20,7 +23,7 @@ use crate::operations::{
     RecurrenceStructuralMutation, RecurrenceTaskMutation, add_pinned_attachment_in_transaction,
     find_attachment, require_available_pin, soft_delete_attachment_in_transaction,
 };
-use crate::projects::{find_project_by_id_in_workspace, resolve_existing_project_in_workspace};
+use crate::projects::find_project_by_id_in_workspace;
 use crate::refs::{DisplayRefContext, get_task_in_workspace};
 use crate::task_fields::TaskField;
 use crate::types::{Project, Task};
@@ -69,6 +72,7 @@ pub(crate) enum ChangeSetOperation {
     Create {
         local_id: String,
         draft: TaskDraft,
+        project_id: Option<ProjectId>,
     },
     Update {
         target: ChangeTarget,
@@ -78,6 +82,35 @@ pub(crate) enum ChangeSetOperation {
     AddNote {
         target: ChangeTarget,
         body: String,
+    },
+    LinkEpic {
+        target: ChangeTarget,
+        epic_id: TaskId,
+    },
+    SetEpicParent {
+        target: ChangeTarget,
+        epic: Option<ChangeTarget>,
+    },
+    SetDependency {
+        target: ChangeTarget,
+        blocker: ChangeTarget,
+        linked: bool,
+    },
+    SetRelated {
+        target: ChangeTarget,
+        other: ChangeTarget,
+        linked: bool,
+    },
+    CreateProject {
+        project_id: ProjectId,
+        name: String,
+    },
+    RenameProject {
+        project_id: ProjectId,
+        name: String,
+    },
+    DeleteProject {
+        project_id: ProjectId,
     },
     AddAttachment {
         target: ChangeTarget,
@@ -126,6 +159,8 @@ pub(crate) struct ChangeSetUndoToken {
     #[serde(default)]
     attachments: Vec<AttachmentGuard>,
     groups: Vec<InverseGroup>,
+    #[serde(default)]
+    management: management::ManagementReceipt,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -144,9 +179,13 @@ struct NoteGuard {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct InverseGroup {
-    task_id: TaskId,
+    task_id: Option<TaskId>,
     queue_activity_before: Option<String>,
     commands: Vec<UndoCommand>,
+    #[serde(default)]
+    graph: Option<GraphInverse>,
+    #[serde(default)]
+    project: Option<ProjectInverse>,
 }
 
 impl Database {
@@ -168,6 +207,7 @@ impl Database {
             notes: Vec::new(),
             attachments: Vec::new(),
             groups: Vec::new(),
+            management: Default::default(),
         };
         let mut attachments = Vec::new();
         for (index, op) in ops.into_iter().enumerate() {
@@ -186,11 +226,19 @@ impl Database {
         // Final guards are checked once, not against intermediate states of repeated edits.
         for group in &token.groups {
             if let std::collections::btree_map::Entry::Vacant(entry) =
-                token.expected.entry(group.task_id.clone())
+                token.expected.entry(match &group.task_id {
+                    Some(id) => id.clone(),
+                    None => continue,
+                })
             {
-                entry.insert(task_snapshot(&mut tx, workspace_id, &group.task_id).await?);
+                let snapshot = task_snapshot(&mut tx, workspace_id, entry.key()).await?;
+                entry.insert(snapshot);
             }
         }
+        token
+            .management
+            .finish(&mut tx, &workspace, &locals)
+            .await?;
         let refs = DisplayRefContext::for_workspace(&mut tx, workspace_id).await?;
         let mut created = BTreeMap::new();
         for (local_id, task_id) in locals {
@@ -220,6 +268,7 @@ impl Database {
         let mut conn = self.acquire_writer().await?;
         let mut tx = begin_immediate(&mut conn).await?;
         let workspace = workspace_for_id(&mut tx, &token.workspace_id).await?;
+        token.management.validate(&mut tx, &workspace).await?;
         for (task_id, expected) in &token.expected {
             let current = task_snapshot(&mut tx, &token.workspace_id, task_id).await?;
             ensure!(
@@ -265,14 +314,59 @@ impl Database {
         )
         .await?;
         for group in token.groups.into_iter().rev() {
+            for command in &group.commands {
+                if let UndoCommand::SetTaskField {
+                    task_id,
+                    field,
+                    before,
+                    ..
+                } = command
+                {
+                    if field == "deleted" && before == "0" {
+                        let task = get_task_in_workspace(&mut tx, &workspace, task_id).await?;
+                        require_project(&mut tx, &workspace, &task.project_id).await?;
+                    }
+                    if field == "is_epic" && before == "0" {
+                        ensure!(
+                            !crate::operations::task_has_epic_children(
+                                &mut tx,
+                                &workspace.id,
+                                task_id
+                            )
+                            .await?,
+                            CoreError::generation_conflict(
+                                "epic gained children after the change set"
+                            )
+                        );
+                    }
+                    if (field == "is_epic" && before == "1") || field == "project" {
+                        let linked: bool = sqlx::query_scalar(
+                            "SELECT EXISTS(SELECT 1 FROM task_epic_links WHERE workspace_id = ? AND (child_task_id = ? OR (? AND epic_task_id = ?)))")
+                            .bind(&workspace.id).bind(task_id).bind(field == "project").bind(task_id)
+                            .fetch_one(&mut *tx).await?;
+                        ensure!(
+                            !linked,
+                            CoreError::generation_conflict(
+                                "epic membership changed after the change set"
+                            )
+                        );
+                    }
+                }
+            }
             apply_consumer_undo_commands(&mut tx, &token.workspace_id, &group.commands).await?;
+            if let Some(graph) = group.graph {
+                graph.undo(&mut tx, &workspace).await?;
+            }
+            if let Some(project) = group.project {
+                project.undo(&mut tx, &workspace, &token.management).await?;
+            }
             if let Some(activity) = group.queue_activity_before {
                 sqlx::query(
                     "UPDATE tasks SET queue_activity_at = ? WHERE workspace_id = ? AND id = ?",
                 )
                 .bind(activity)
                 .bind(&token.workspace_id)
-                .bind(&group.task_id)
+                .bind(group.task_id.as_ref().expect("task activity inverse"))
                 .execute(&mut *tx)
                 .await?;
             }
@@ -288,13 +382,20 @@ async fn validate_operations(
     ops: &[ChangeSetOperation],
 ) -> std::result::Result<(), IndexedChangeSetError> {
     let mut tasks = HashMap::<ChangeTarget, Task>::new();
+    let mut management = Management::load(conn, workspace)
+        .await
+        .map_err(IndexedChangeSetError::from)?;
     let mut attachment_ids = HashSet::new();
     let mut introduced_labels = HashSet::new();
     let at = crate::ids::now_utc();
     for (index, op) in ops.iter().enumerate() {
         let result: Result<()> = async {
             match op {
-                ChangeSetOperation::Create { local_id, draft } => {
+                ChangeSetOperation::Create {
+                    local_id,
+                    draft,
+                    project_id,
+                } => {
                     ensure!(
                         !local_id.trim().is_empty(),
                         CoreError::validation("local ID must not be empty")
@@ -305,15 +406,15 @@ async fn validate_operations(
                         CoreError::validation("duplicate local ID")
                     );
                     validate_task_draft(draft)?;
-                    let project = resolve_existing_project_in_workspace(
-                        conn,
-                        &workspace.id,
-                        draft
-                            .project
-                            .as_deref()
-                            .expect("capture requires a project"),
-                    )
-                    .await?;
+                    let project = match project_id {
+                        Some(id) => management.project(id)?.clone(),
+                        None => management.project_key(
+                            draft
+                                .project
+                                .as_deref()
+                                .expect("capture requires a project"),
+                        )?,
+                    };
                     validate_labels(conn, workspace, &draft.labels, true, &mut introduced_labels)
                         .await?;
                     let (status, priority) = initial_status(draft)?;
@@ -336,7 +437,7 @@ async fn validate_operations(
                             available_at: draft.available_at.clone(),
                             due_on: draft.due_on.clone(),
                             deleted: false,
-                            is_epic: false,
+                            is_epic: draft.is_epic,
                         },
                     );
                 }
@@ -348,9 +449,15 @@ async fn validate_operations(
                     let task = effective_task(conn, workspace, target, &mut tasks).await?;
                     validate_task_update(update)?;
                     let project = match project_id {
-                        Some(id) => Some(require_project(conn, workspace, id).await?),
+                        Some(id) => Some(management.project(id)?.clone()),
                         None => None,
                     };
+                    if project.as_ref().is_some_and(|p| p.id != task.project_id) {
+                        management.validate_project_move(task)?;
+                    }
+                    management
+                        .validate_update(conn, workspace, task, update)
+                        .await?;
                     let fields = consumer_update_fields(task, project.as_ref(), update);
                     let target_status = fields
                         .iter()
@@ -367,6 +474,10 @@ async fn validate_operations(
                             at,
                         )
                         .await?;
+                    }
+                    if let Some(project) = &project {
+                        task.project_key = project.key.clone();
+                        task.project_prefix = project.prefix.clone();
                     }
                     for (field, value) in fields {
                         if field.current_value(task) != value
@@ -424,6 +535,45 @@ async fn validate_operations(
                         )
                         .await?;
                     }
+                }
+                ChangeSetOperation::LinkEpic { target, epic_id } => {
+                    let child = effective_task(conn, workspace, target, &mut tasks)
+                        .await?
+                        .clone();
+                    let epic = effective_task(
+                        conn,
+                        workspace,
+                        &ChangeTarget::Existing(epic_id.clone()),
+                        &mut tasks,
+                    )
+                    .await?;
+                    ensure!(epic.is_epic, CoreError::validation("epic is unavailable"));
+                    crate::operations::epics::validate_epic_link(&child, epic)?;
+                    for task in [&child, &*epic] {
+                        crate::operations::recurrence::validate_consumer_recurrence_mutation(
+                            conn,
+                            workspace,
+                            &task.id,
+                            task.status,
+                            None,
+                            at,
+                        )
+                        .await?;
+                    }
+                    let existing = management.parents.get(&child.id);
+                    ensure!(
+                        existing.is_none_or(|parent| parent == epic_id),
+                        CoreError::validation("error epic-child-already-linked")
+                    );
+                    management.parents.insert(child.id, epic_id.clone());
+                }
+                op @ (ChangeSetOperation::SetEpicParent { .. }
+                | ChangeSetOperation::SetDependency { .. }
+                | ChangeSetOperation::SetRelated { .. }
+                | ChangeSetOperation::CreateProject { .. }
+                | ChangeSetOperation::RenameProject { .. }
+                | ChangeSetOperation::DeleteProject { .. }) => {
+                    management.validate(conn, workspace, op, &mut tasks).await?;
                 }
                 ChangeSetOperation::AddAttachment {
                     target,
@@ -519,10 +669,11 @@ async fn effective_task<'a>(
             );
         };
         let task = get_task_in_workspace(conn, workspace, task_id).await?;
-        ensure!(!task.deleted, CoreError::not_found("task is deleted"));
         tasks.insert(target.clone(), task);
     }
-    Ok(tasks.get_mut(target).expect("effective task loaded"))
+    let task = tasks.get_mut(target).expect("effective task loaded");
+    ensure!(!task.deleted, CoreError::not_found("task is deleted"));
+    Ok(task)
 }
 
 async fn require_project(
@@ -565,6 +716,12 @@ fn consumer_update_fields(
     if let Some(value) = &update.due_on {
         fields.push((TaskField::DueOn, value.clone().unwrap_or_default()));
     }
+    if let Some(value) = update.is_epic {
+        fields.push((TaskField::IsEpic, if value { "1" } else { "0" }.into()));
+    }
+    if let Some(value) = update.deleted {
+        fields.push((TaskField::Deleted, if value { "1" } else { "0" }.into()));
+    }
     fields
 }
 
@@ -577,9 +734,8 @@ fn set_effective_field(task: &mut Task, field: TaskField, value: String) -> Resu
         TaskField::Priority => task.priority = TaskPriority::parse(&value)?,
         TaskField::AvailableAt => task.available_at = (!value.is_empty()).then_some(value),
         TaskField::DueOn => task.due_on = (!value.is_empty()).then_some(value),
-        TaskField::Deleted | TaskField::IsEpic => {
-            unreachable!("consumer edit does not expose these fields")
-        }
+        TaskField::Deleted => task.deleted = value == "1",
+        TaskField::IsEpic => task.is_epic = value == "1",
     }
     Ok(())
 }
@@ -599,13 +755,22 @@ async fn execute_operation(
     token: &mut ChangeSetUndoToken,
 ) -> Result<Option<(TaskId, String, AttachmentChangeKind)>> {
     let group = match op {
-        ChangeSetOperation::Create { local_id, draft } => {
+        ChangeSetOperation::Create {
+            local_id,
+            mut draft,
+            project_id,
+        } => {
+            if let Some(id) = project_id {
+                draft.project = Some(require_project(conn, workspace, &id).await?.key);
+            }
             // Consumer capture undo retains workspace labels, which other tasks may reuse.
             let inserted = insert_task(conn, workspace, draft, true, true).await?;
             let expected = task_snapshot(conn, &workspace.id, &inserted.id).await?;
             locals.insert(local_id, inserted.id.clone());
             InverseGroup {
-                task_id: inserted.id.clone(),
+                task_id: Some(inserted.id.clone()),
+                graph: None,
+                project: None,
                 queue_activity_before: None,
                 commands: vec![UndoCommand::DeleteCreatedTask {
                     task_id: inserted.id,
@@ -628,13 +793,22 @@ async fn execute_operation(
                 crate::mutation::set_task_project(conn, workspace, &task_id, &project).await?;
             }
             // Undo owns task label membership, not shared workspace label definitions.
+            let mut hashes = BTreeSet::new();
             let (_changed, _created_labels) =
-                apply_task_update(conn, workspace, &task_id, &update, &mut BTreeSet::new()).await?;
+                apply_task_update(conn, workspace, &task_id, &update, &mut hashes).await?;
+            crate::attachments::lifecycle::reconcile_liveness_for_hashes_in_transaction(
+                conn,
+                &hashes.into_iter().collect::<Vec<_>>(),
+                &crate::attachments::lifecycle::SystemClock,
+            )
+            .await?;
             let after = task_snapshot(conn, &workspace.id, &task_id).await?;
             let mut commands = Vec::new();
             append_task_undo_commands(&task_id, &before, &after, &mut commands);
             InverseGroup {
-                task_id,
+                task_id: Some(task_id),
+                graph: None,
+                project: None,
                 queue_activity_before: Some(before.queue_activity_at),
                 commands,
             }
@@ -650,7 +824,9 @@ async fn execute_operation(
                 change_id: note.change_id.clone(),
             });
             InverseGroup {
-                task_id: task_id.clone(),
+                task_id: Some(task_id.clone()),
+                graph: None,
+                project: None,
                 queue_activity_before: Some(before.queue_activity_at),
                 commands: vec![UndoCommand::DeleteCreatedNote {
                     task_id,
@@ -659,6 +835,38 @@ async fn execute_operation(
                     restoration_change_ids: Vec::new(),
                 }],
             }
+        }
+        ChangeSetOperation::LinkEpic { target, epic_id } => {
+            let task_id = resolve_target(target, locals);
+            crate::operations::epics::require_consumer_epic(conn, workspace, &epic_id).await?;
+            let outcome = crate::operations::add_task_to_epic_in_transaction(
+                conn, workspace, &task_id, &epic_id,
+            )
+            .await?;
+            InverseGroup {
+                task_id: Some(task_id.clone()),
+                graph: None,
+                project: None,
+                queue_activity_before: None,
+                commands: if outcome.changed {
+                    vec![UndoCommand::AddEpicChild {
+                        epic_id,
+                        child_id: task_id,
+                    }]
+                } else {
+                    Vec::new()
+                },
+            }
+        }
+        op @ (ChangeSetOperation::SetEpicParent { .. }
+        | ChangeSetOperation::SetDependency { .. }
+        | ChangeSetOperation::SetRelated { .. }
+        | ChangeSetOperation::CreateProject { .. }
+        | ChangeSetOperation::RenameProject { .. }
+        | ChangeSetOperation::DeleteProject { .. }) => {
+            return management::execute(conn, workspace, op, locals, token)
+                .await
+                .map(|()| None);
         }
         ChangeSetOperation::AddAttachment {
             target,
@@ -705,7 +913,7 @@ async fn execute_operation(
             return Ok(Some((task_id, added.attachment_id, kind)));
         }
     };
-    if !group.commands.is_empty() {
+    if !group.commands.is_empty() || group.graph.is_some() || group.project.is_some() {
         token.groups.push(group);
     }
     Ok(None)

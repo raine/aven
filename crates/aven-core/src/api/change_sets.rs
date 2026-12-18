@@ -1,5 +1,5 @@
 use super::{Error, ErrorCode, Store, TaskCapture, TaskEdit};
-use crate::ids::{TaskId, WorkspaceId};
+use crate::ids::{ProjectId, TaskId, WorkspaceId};
 use crate::operations::{ChangeSetOperation, IndexedChangeSetError};
 
 pub use crate::operations::{
@@ -22,6 +22,51 @@ pub enum ChangeOp {
     AddNote {
         target: ChangeTarget,
         body: String,
+    },
+    /// Links a child to an existing epic without promotion or reassignment.
+    LinkEpic {
+        target: ChangeTarget,
+        epic_id: TaskId,
+    },
+    /// Captures into a stable project identity, including a prior staged create.
+    CreateInProject {
+        local_id: String,
+        fields: TaskCapture,
+        project_id: ProjectId,
+        is_epic: bool,
+    },
+    SetEpicFlag {
+        target: ChangeTarget,
+        is_epic: bool,
+    },
+    DeleteTask {
+        target: ChangeTarget,
+    },
+    SetEpicParent {
+        target: ChangeTarget,
+        epic: Option<ChangeTarget>,
+    },
+    SetDependency {
+        target: ChangeTarget,
+        blocker: ChangeTarget,
+        linked: bool,
+    },
+    SetRelated {
+        target: ChangeTarget,
+        other: ChangeTarget,
+        linked: bool,
+    },
+    /// The caller chooses a stable ID, or the existing ID when reviving a tombstone.
+    CreateProject {
+        project_id: ProjectId,
+        name: String,
+    },
+    RenameProject {
+        project_id: ProjectId,
+        name: String,
+    },
+    DeleteProject {
+        project_id: ProjectId,
     },
     /// Attaches a staged agent asset. The caller chooses `attachment_id` (a task
     /// attachment ID) and should keep it stable across retries. A task that already
@@ -89,9 +134,13 @@ impl Store {
             .enumerate()
             .map(|(index, op)| {
                 let result = match op {
-                    ChangeOp::Create { local_id, fields } => fields
-                        .into_draft()
-                        .map(|draft| ChangeSetOperation::Create { local_id, draft }),
+                    ChangeOp::Create { local_id, fields } => {
+                        fields.into_draft().map(|draft| ChangeSetOperation::Create {
+                            local_id,
+                            draft,
+                            project_id: None,
+                        })
+                    }
                     ChangeOp::Update { target, fields } => {
                         fields.into_update().map(|(project_id, update)| {
                             ChangeSetOperation::Update {
@@ -103,6 +152,68 @@ impl Store {
                     }
                     ChangeOp::AddNote { target, body } => {
                         Ok(ChangeSetOperation::AddNote { target, body })
+                    }
+                    ChangeOp::LinkEpic { target, epic_id } => {
+                        Ok(ChangeSetOperation::LinkEpic { target, epic_id })
+                    }
+                    ChangeOp::CreateInProject {
+                        local_id,
+                        fields,
+                        project_id,
+                        is_epic,
+                    } => fields.into_draft().map(|mut draft| {
+                        draft.is_epic = is_epic;
+                        ChangeSetOperation::Create {
+                            local_id,
+                            draft,
+                            project_id: Some(project_id),
+                        }
+                    }),
+                    ChangeOp::SetEpicFlag { target, is_epic } => Ok(ChangeSetOperation::Update {
+                        target,
+                        project_id: None,
+                        update: crate::operations::TaskUpdate {
+                            is_epic: Some(is_epic),
+                            ..Default::default()
+                        },
+                    }),
+                    ChangeOp::DeleteTask { target } => Ok(ChangeSetOperation::Update {
+                        target,
+                        project_id: None,
+                        update: crate::operations::TaskUpdate {
+                            deleted: Some(true),
+                            ..Default::default()
+                        },
+                    }),
+                    ChangeOp::SetEpicParent { target, epic } => {
+                        Ok(ChangeSetOperation::SetEpicParent { target, epic })
+                    }
+                    ChangeOp::SetDependency {
+                        target,
+                        blocker,
+                        linked,
+                    } => Ok(ChangeSetOperation::SetDependency {
+                        target,
+                        blocker,
+                        linked,
+                    }),
+                    ChangeOp::SetRelated {
+                        target,
+                        other,
+                        linked,
+                    } => Ok(ChangeSetOperation::SetRelated {
+                        target,
+                        other,
+                        linked,
+                    }),
+                    ChangeOp::CreateProject { project_id, name } => {
+                        Ok(ChangeSetOperation::CreateProject { project_id, name })
+                    }
+                    ChangeOp::RenameProject { project_id, name } => {
+                        Ok(ChangeSetOperation::RenameProject { project_id, name })
+                    }
+                    ChangeOp::DeleteProject { project_id } => {
+                        Ok(ChangeSetOperation::DeleteProject { project_id })
                     }
                     ChangeOp::AddAttachment {
                         target,

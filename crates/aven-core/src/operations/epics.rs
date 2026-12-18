@@ -251,30 +251,7 @@ pub(crate) async fn add_task_to_epic_in_transaction(
     )
     .await?;
     let pair = load_epic_pair(conn, workspace, child_id, epic_id).await?;
-    if pair.child.project_id != pair.epic.project_id {
-        return Err(CoreError::validation(format!(
-            "error epic-cross-project child_task_id={child_id} epic_task_id={epic_id}"
-        ))
-        .into());
-    }
-    if pair.child.is_epic {
-        return Err(CoreError::validation(format!(
-            "error epic-child-is-epic child_task_id={child_id}"
-        ))
-        .into());
-    }
-    if pair.child.deleted {
-        return Err(CoreError::validation(format!(
-            "error epic-child-deleted child_task_id={child_id}"
-        ))
-        .into());
-    }
-    if pair.epic.deleted {
-        return Err(CoreError::validation(format!(
-            "error epic-parent-deleted epic_task_id={epic_id}"
-        ))
-        .into());
-    }
+    validate_epic_link(&pair.child, &pair.epic)?;
     crate::epic_membership::capture_snapshot_baseline(conn, workspace.id.as_str(), child_id)
         .await?;
     let promoted = !pair.epic.is_epic;
@@ -293,6 +270,40 @@ pub(crate) async fn add_task_to_epic_in_transaction(
         changed,
         promoted,
     })
+}
+
+/// Pair constraints shared by ordered consumer preflight and persisted mutations.
+pub(crate) fn validate_epic_link(child: &Task, epic: &Task) -> Result<()> {
+    let child_id = &child.id;
+    let epic_id = &epic.id;
+    if child_id == epic_id {
+        return Err(CoreError::validation(format!("error epic-self task_id={child_id}")).into());
+    }
+    if child.project_id != epic.project_id {
+        return Err(CoreError::validation(format!(
+            "error epic-cross-project child_task_id={child_id} epic_task_id={epic_id}"
+        ))
+        .into());
+    }
+    if child.is_epic {
+        return Err(CoreError::validation(format!(
+            "error epic-child-is-epic child_task_id={child_id}"
+        ))
+        .into());
+    }
+    if child.deleted {
+        return Err(CoreError::validation(format!(
+            "error epic-child-deleted child_task_id={child_id}"
+        ))
+        .into());
+    }
+    if epic.deleted {
+        return Err(CoreError::validation(format!(
+            "error epic-parent-deleted epic_task_id={epic_id}"
+        ))
+        .into());
+    }
+    Ok(())
 }
 
 pub(crate) async fn restore_task_to_epic_in_transaction(

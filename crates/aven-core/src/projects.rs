@@ -321,6 +321,16 @@ pub(crate) async fn create_project_in_workspace(
     name: &str,
     prefix: Option<&str>,
 ) -> Result<ProjectCreateOutcome> {
+    create_project_with_id_in_workspace(conn, workspace_id, name, prefix, None).await
+}
+
+pub(crate) async fn create_project_with_id_in_workspace(
+    conn: &mut SqliteConnection,
+    workspace_id: &WorkspaceId,
+    name: &str,
+    prefix: Option<&str>,
+    selected_id: Option<ProjectId>,
+) -> Result<ProjectCreateOutcome> {
     let workspace = crate::workspaces::workspace_for_id(conn, workspace_id).await?;
     let key = normalize_key(name);
     if key.is_empty() {
@@ -358,7 +368,7 @@ pub(crate) async fn create_project_in_workspace(
         }
         None => unique_project_prefix(conn, &workspace.id, &key).await?,
     };
-    let id = ProjectId::new();
+    let id = selected_id.unwrap_or_else(ProjectId::new);
     let ts = now();
     sqlx::query(
         "INSERT INTO projects(id, workspace_id, key, name, prefix, created_at, updated_at)

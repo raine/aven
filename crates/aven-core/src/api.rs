@@ -7,7 +7,9 @@ pub use change_sets::{
 };
 mod epics;
 pub use epics::{EpicProgress, EpicSummary};
+mod project_changes;
 mod task_list;
+pub use project_changes::ProjectChangeContext;
 pub use task_list::{TaskList, TaskListDirection, TaskListFacet, TaskListQuery, TaskListSort};
 
 use std::fmt;

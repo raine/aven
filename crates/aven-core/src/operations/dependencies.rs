@@ -154,7 +154,7 @@ pub async fn add_task_dependency(
     Ok(outcome)
 }
 
-async fn add_task_dependency_in_transaction(
+pub(crate) async fn add_task_dependency_in_transaction(
     conn: &mut SqliteConnection,
     workspace: &Workspace,
     task_id: &crate::ids::TaskId,
@@ -213,7 +213,7 @@ async fn add_task_dependency_in_transaction(
     })
 }
 
-async fn remove_task_dependency_in_transaction(
+pub(crate) async fn remove_task_dependency_in_transaction(
     conn: &mut SqliteConnection,
     workspace: &Workspace,
     task_id: &crate::ids::TaskId,

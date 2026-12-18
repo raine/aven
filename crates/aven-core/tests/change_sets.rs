@@ -6,7 +6,7 @@ use aven_core::api::{
 };
 use aven_core::choices::{TaskPriority, TaskSource, TaskStatus};
 use aven_core::db::Database;
-use aven_core::ids::{TaskId, WorkspaceId};
+use aven_core::ids::{ProjectId, TaskId, WorkspaceId};
 use aven_core::test_support::{encrypted_sync::EncryptedSyncServer, open_blank_database};
 use sqlx::{Connection, SqliteConnection};
 
@@ -143,6 +143,1296 @@ impl Fixture {
             .task
             .id
     }
+}
+
+async fn epic(f: &Fixture, title: &str) -> TaskId {
+    f.store
+        .create_epic(&f.workspace, capture(title))
+        .await
+        .unwrap()
+}
+
+fn link(target: ChangeTarget, epic_id: &TaskId) -> ChangeOp {
+    ChangeOp::LinkEpic {
+        target,
+        epic_id: epic_id.clone(),
+    }
+}
+
+#[tokio::test]
+async fn epic_change_sets_link_existing_and_local_children_and_undo() {
+    let f = Fixture::new().await;
+    let parent = epic(&f, "Renovation").await;
+    let result = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                link(existing(&f.task), &parent),
+                create("new-child"),
+                link(ChangeTarget::Local("new-child".into()), &parent),
+            ],
+        )
+        .await
+        .unwrap();
+    let child = &result.created["new-child"].task_id;
+    let detail = f.store.task_detail(&f.workspace, &parent).await.unwrap();
+    assert_eq!(detail.epic_children.len(), 2);
+    f.store
+        .edit_task(
+            &f.workspace,
+            &parent,
+            TaskEdit {
+                title: Some("Renamed epic".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    f.store.undo_change_set(&result.undo_token).await.unwrap();
+    assert!(
+        f.store
+            .task_detail(&f.workspace, &f.task)
+            .await
+            .unwrap()
+            .epic_parent
+            .is_none()
+    );
+    assert!(
+        f.store
+            .task_detail(&f.workspace, child)
+            .await
+            .unwrap()
+            .deleted
+    );
+    assert!(
+        f.store
+            .task_detail(&f.workspace, &parent)
+            .await
+            .unwrap()
+            .epic_children
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn epic_change_sets_validate_ordered_links_before_writing() {
+    let mut f = Fixture::new().await;
+    let a = epic(&f, "A").await;
+    let b = epic(&f, "B").await;
+    let before = f.counts().await;
+    f.exec("CREATE TRIGGER reject_write BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT, 'write reached'); END;").await;
+    for (target, parent) in [
+        (existing(&a), a.clone()),
+        (existing(&a), b.clone()),
+        (existing(&f.task), f.task.clone()),
+        (ChangeTarget::Local("missing".into()), a.clone()),
+    ] {
+        let error = f
+            .store
+            .apply_change_set(
+                &f.workspace,
+                vec![create("unwritten"), link(target, &parent)],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.operation_index, Some(1));
+        assert!(!error.to_string().contains("write reached"));
+        assert_eq!(f.counts().await, before);
+    }
+    let error = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                create("unwritten"),
+                link(existing(&f.task), &a),
+                link(existing(&f.task), &b),
+            ],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.operation_index, Some(2));
+    assert!(error.to_string().contains("epic-child-already-linked"));
+    assert_eq!(f.counts().await, before);
+}
+
+#[tokio::test]
+async fn epic_change_sets_use_effective_projects() {
+    let mut f = Fixture::new().await;
+    let parent = epic(&f, "Epic").await;
+    let other =
+        f.db.resolve_or_create_project(&f.workspace, "Other")
+            .await
+            .unwrap();
+    let before = f.counts().await;
+    let error = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                ChangeOp::Update {
+                    target: existing(&f.task),
+                    fields: TaskEdit {
+                        project_id: Some(other.id.clone()),
+                        ..Default::default()
+                    },
+                },
+                link(existing(&f.task), &parent),
+            ],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.operation_index, Some(1));
+    assert!(error.to_string().contains("epic-cross-project"));
+    assert_eq!(f.counts().await, before);
+    let result = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                ChangeOp::Update {
+                    target: existing(&f.task),
+                    fields: TaskEdit {
+                        project_id: Some(other.id.clone()),
+                        ..Default::default()
+                    },
+                },
+                ChangeOp::Update {
+                    target: existing(&parent),
+                    fields: TaskEdit {
+                        project_id: Some(other.id),
+                        ..Default::default()
+                    },
+                },
+                link(existing(&f.task), &parent),
+            ],
+        )
+        .await
+        .unwrap();
+    f.store.undo_change_set(&result.undo_token).await.unwrap();
+}
+
+#[tokio::test]
+async fn epic_change_sets_own_only_inserted_links_and_guard_undo() {
+    let mut f = Fixture::new().await;
+    let parent = epic(&f, "Epic").await;
+    let result = f
+        .store
+        .apply_change_set(&f.workspace, vec![link(existing(&f.task), &parent)])
+        .await
+        .unwrap();
+    let before = f.counts().await;
+    let noop = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                link(existing(&f.task), &parent),
+                link(existing(&f.task), &parent),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(f.counts().await, before);
+    f.store.undo_change_set(&noop.undo_token).await.unwrap();
+    assert!(
+        f.store
+            .task_detail(&f.workspace, &f.task)
+            .await
+            .unwrap()
+            .epic_parent
+            .is_some()
+    );
+    f.store
+        .set_epic_child(&f.workspace, &parent, &f.task, false)
+        .await
+        .unwrap();
+    assert!(f.store.undo_change_set(&result.undo_token).await.is_err());
+    assert!(
+        f.store
+            .task_detail(&f.workspace, &f.task)
+            .await
+            .unwrap()
+            .epic_parent
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn epic_change_sets_roll_back_links_on_late_failure() {
+    let mut f = Fixture::new().await;
+    let parent = epic(&f, "Epic").await;
+    let before = f.counts().await;
+    f.exec("CREATE TRIGGER reject_note BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT, 'note rejected'); END;").await;
+    let error = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                link(existing(&f.task), &parent),
+                ChangeOp::AddNote {
+                    target: existing(&f.task),
+                    body: "Fails".into(),
+                },
+            ],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.operation_index, Some(1));
+    assert_eq!(f.counts().await, before);
+    assert!(
+        f.store
+            .task_detail(&f.workspace, &f.task)
+            .await
+            .unwrap()
+            .epic_parent
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn epic_change_sets_reject_unavailable_and_archived_endpoints() {
+    let mut f = Fixture::new().await;
+    let parent = epic(&f, "Epic").await;
+    let recurring = f.recurring().await;
+    let result = f
+        .store
+        .apply_change_set(&f.workspace, vec![link(existing(&recurring), &parent)])
+        .await
+        .unwrap();
+    f.store.undo_change_set(&result.undo_token).await.unwrap();
+    f.exec("UPDATE recurrence_occurrences SET projection_state = 'archived', archived_at = '2020-01-01T00:00:00Z'").await;
+    let before = f.counts().await;
+    let error = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![create("unwritten"), link(existing(&recurring), &parent)],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.operation_index, Some(1));
+    assert!(error.to_string().contains("occurrence-archived"));
+    assert_eq!(f.counts().await, before);
+    let foreign = f.db.create_workspace("foreign-epics").await.unwrap();
+    f.db.resolve_or_create_project(&foreign.id, "Core")
+        .await
+        .unwrap();
+    let foreign_parent = f
+        .store
+        .create_epic(&foreign.id, capture("Foreign"))
+        .await
+        .unwrap();
+    assert!(
+        f.store
+            .apply_change_set(&f.workspace, vec![link(existing(&f.task), &foreign_parent)])
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE tasks SET deleted = 1 WHERE id = ?")
+        .bind(&parent)
+        .execute(&mut f.conn)
+        .await
+        .unwrap();
+    let before = f.counts().await;
+    let error = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![create("unwritten"), link(existing(&f.task), &parent)],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.operation_index, Some(1));
+    assert_eq!(f.counts().await, before);
+}
+
+#[tokio::test]
+async fn epic_change_sets_and_undo_converge_through_encrypted_sync() {
+    let f = Fixture::new().await;
+    let parent = epic(&f, "Epic").await;
+    let server = EncryptedSyncServer::new().await;
+    server.sync(&f.db).await.unwrap();
+    let path = f._dir.path().join("epics-other.sqlite");
+    let other = open_blank_database(&path).await.unwrap();
+    server.sync(&other).await.unwrap();
+    let peer = Store::open(&path).await.unwrap();
+    let result = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                link(existing(&f.task), &parent),
+                create("child"),
+                link(local("child"), &parent),
+            ],
+        )
+        .await
+        .unwrap();
+    server.sync(&f.db).await.unwrap();
+    server.sync(&other).await.unwrap();
+    assert_eq!(
+        peer.task_detail(&f.workspace, &parent)
+            .await
+            .unwrap()
+            .epic_children
+            .len(),
+        2
+    );
+    f.store.undo_change_set(&result.undo_token).await.unwrap();
+    server.sync(&f.db).await.unwrap();
+    server.sync(&other).await.unwrap();
+    assert!(
+        peer.task_detail(&f.workspace, &parent)
+            .await
+            .unwrap()
+            .epic_children
+            .is_empty()
+    );
+    let fresh_path = f._dir.path().join("epics-fresh.sqlite");
+    let fresh = open_blank_database(&fresh_path).await.unwrap();
+    server.sync(&fresh).await.unwrap();
+    let replay = Store::open(&fresh_path).await.unwrap();
+    assert!(
+        replay
+            .task_detail(&f.workspace, &parent)
+            .await
+            .unwrap()
+            .epic_children
+            .is_empty()
+    );
+    assert!(
+        replay
+            .task_detail(&f.workspace, &result.created["child"].task_id)
+            .await
+            .unwrap()
+            .deleted
+    );
+}
+
+#[tokio::test]
+async fn management_creates_project_epic_tasks_graphs_and_undo() {
+    let f = Fixture::new().await;
+    let project = ProjectId::new();
+    let fields = capture("Garden epic");
+    let mut child = capture("Buy seeds");
+    child.project = Some("garden".into());
+    let outcome = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                ChangeOp::CreateProject {
+                    project_id: project.clone(),
+                    name: "Garden".into(),
+                },
+                ChangeOp::CreateInProject {
+                    local_id: "epic".into(),
+                    fields,
+                    project_id: project.clone(),
+                    is_epic: true,
+                },
+                ChangeOp::Create {
+                    local_id: "child".into(),
+                    fields: child,
+                },
+                ChangeOp::SetEpicParent {
+                    target: local("child"),
+                    epic: Some(local("epic")),
+                },
+                ChangeOp::SetDependency {
+                    target: local("child"),
+                    blocker: existing(&f.task),
+                    linked: true,
+                },
+                ChangeOp::SetRelated {
+                    target: local("epic"),
+                    other: existing(&f.task),
+                    linked: true,
+                },
+                ChangeOp::Update {
+                    target: local("child"),
+                    fields: TaskEdit {
+                        available_at: OptionalDateUpdate::Set("2099-01-02T08:00:00Z".into()),
+                        ..Default::default()
+                    },
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    let child = &outcome.created["child"].task_id;
+    let epic = &outcome.created["epic"].task_id;
+    let detail = f.store.task_detail(&f.workspace, child).await.unwrap();
+    assert_eq!(detail.epic_parent.unwrap().task_id, *epic);
+    assert_eq!(detail.blocked_by.len(), 1);
+    assert_eq!(detail.available_at.as_deref(), Some("2099-01-02T08:00:00Z"));
+    assert!(
+        f.store
+            .task_detail(&f.workspace, epic)
+            .await
+            .unwrap()
+            .is_epic
+    );
+    f.store.undo_change_set(&outcome.undo_token).await.unwrap();
+    assert!(
+        f.db.find_project_by_id(&f.workspace, &project)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        f.store
+            .task_detail(&f.workspace, child)
+            .await
+            .unwrap()
+            .deleted
+    );
+    assert!(
+        f.store
+            .task_detail(&f.workspace, &f.task)
+            .await
+            .unwrap()
+            .related
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn management_repeated_relationships_undo_and_cycles_preflight() {
+    let mut f = Fixture::new().await;
+    let other = f
+        .store
+        .capture_queue_task(&f.workspace, capture("Other"))
+        .await
+        .unwrap()
+        .task_id;
+    let before = f.counts().await;
+    let error = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                create("unwritten"),
+                ChangeOp::SetDependency {
+                    target: existing(&f.task),
+                    blocker: existing(&other),
+                    linked: true,
+                },
+                ChangeOp::SetDependency {
+                    target: existing(&other),
+                    blocker: existing(&f.task),
+                    linked: true,
+                },
+            ],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.operation_index, Some(2));
+    assert!(error.to_string().contains("dependency-cycle"));
+    assert_eq!(f.counts().await, before);
+    let mut ops = Vec::new();
+    for linked in [true, false, true] {
+        ops.push(ChangeOp::SetRelated {
+            target: existing(&f.task),
+            other: existing(&other),
+            linked,
+        });
+        ops.push(ChangeOp::SetDependency {
+            target: existing(&f.task),
+            blocker: existing(&other),
+            linked,
+        });
+    }
+    let applied = f.store.apply_change_set(&f.workspace, ops).await.unwrap();
+    f.store.undo_change_set(&applied.undo_token).await.unwrap();
+    let detail = f.store.task_detail(&f.workspace, &f.task).await.unwrap();
+    assert!(detail.related.is_empty());
+    assert!(detail.blocked_by.is_empty());
+}
+
+#[tokio::test]
+async fn management_epic_moves_unlink_demotion_and_inverse_guards() {
+    let f = Fixture::new().await;
+    let a = epic(&f, "A").await;
+    let b = epic(&f, "B").await;
+    f.store
+        .set_epic_child(&f.workspace, &a, &f.task, true)
+        .await
+        .unwrap();
+    let result = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                ChangeOp::SetEpicParent {
+                    target: existing(&f.task),
+                    epic: Some(existing(&b)),
+                },
+                ChangeOp::SetEpicFlag {
+                    target: existing(&a),
+                    is_epic: false,
+                },
+                ChangeOp::SetEpicParent {
+                    target: existing(&f.task),
+                    epic: None,
+                },
+                ChangeOp::SetEpicFlag {
+                    target: existing(&b),
+                    is_epic: false,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    assert!(
+        f.store
+            .task_detail(&f.workspace, &f.task)
+            .await
+            .unwrap()
+            .epic_parent
+            .is_none()
+    );
+    f.store.undo_change_set(&result.undo_token).await.unwrap();
+    assert_eq!(
+        f.store
+            .task_detail(&f.workspace, &f.task)
+            .await
+            .unwrap()
+            .epic_parent
+            .unwrap()
+            .task_id,
+        a
+    );
+    f.store
+        .set_epic_child(&f.workspace, &a, &f.task, false)
+        .await
+        .unwrap();
+    let promoted = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![ChangeOp::SetEpicFlag {
+                target: existing(&f.task),
+                is_epic: true,
+            }],
+        )
+        .await
+        .unwrap();
+    let other = f
+        .store
+        .capture_queue_task(&f.workspace, capture("Independent child"))
+        .await
+        .unwrap()
+        .task_id;
+    f.store
+        .set_epic_child(&f.workspace, &f.task, &other, true)
+        .await
+        .unwrap();
+    assert!(f.store.undo_change_set(&promoted.undo_token).await.is_err());
+    assert!(
+        f.store
+            .task_detail(&f.workspace, &f.task)
+            .await
+            .unwrap()
+            .is_epic
+    );
+    f.store
+        .set_epic_child(&f.workspace, &f.task, &other, false)
+        .await
+        .unwrap();
+    f.store.undo_change_set(&promoted.undo_token).await.unwrap();
+}
+
+#[tokio::test]
+async fn management_epic_restore_checks_independent_parent_structure() {
+    for moved in [false, true] {
+        for demoted in [false, true] {
+            Box::pin(async {
+                let mut f = Fixture::new().await;
+                let a = epic(&f, "A").await;
+                let b = epic(&f, "B").await;
+                f.store
+                    .set_epic_child(&f.workspace, &a, &f.task, true)
+                    .await
+                    .unwrap();
+                let membership = f
+                    .store
+                    .apply_change_set(
+                        &f.workspace,
+                        vec![ChangeOp::SetEpicParent {
+                            target: existing(&f.task),
+                            epic: moved.then(|| existing(&b)),
+                        }],
+                    )
+                    .await
+                    .unwrap();
+                let other =
+                    f.db.resolve_or_create_project(&f.workspace, "Other")
+                        .await
+                        .unwrap();
+                let change = if demoted {
+                    ChangeOp::SetEpicFlag {
+                        target: existing(&a),
+                        is_epic: false,
+                    }
+                } else {
+                    ChangeOp::Update {
+                        target: existing(&a),
+                        fields: TaskEdit {
+                            project_id: Some(other.id),
+                            ..Default::default()
+                        },
+                    }
+                };
+                let independent = f
+                    .store
+                    .apply_change_set(&f.workspace, vec![change])
+                    .await
+                    .unwrap();
+                let before = f.counts().await;
+                assert!(
+                    f.store
+                        .undo_change_set(&membership.undo_token)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(f.counts().await, before);
+                let parent = f
+                    .store
+                    .task_detail(&f.workspace, &f.task)
+                    .await
+                    .unwrap()
+                    .epic_parent
+                    .map(|p| p.task_id);
+                assert_eq!(parent, moved.then(|| b.clone()));
+                f.store
+                    .undo_change_set(&independent.undo_token)
+                    .await
+                    .unwrap();
+                f.store
+                    .edit_task(
+                        &f.workspace,
+                        &a,
+                        TaskEdit {
+                            title: Some("Renamed A".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                f.store
+                    .undo_change_set(&membership.undo_token)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    f.store
+                        .task_detail(&f.workspace, &f.task)
+                        .await
+                        .unwrap()
+                        .epic_parent
+                        .unwrap()
+                        .task_id,
+                    a
+                );
+            })
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn management_deleted_task_restore_requires_a_live_project() {
+    let mut f = Fixture::new().await;
+    let project = f.snapshot(&f.task).await.project_id;
+    let deleted = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![ChangeOp::DeleteTask {
+                target: existing(&f.task),
+            }],
+        )
+        .await
+        .unwrap();
+    let project_deleted = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![ChangeOp::DeleteProject {
+                project_id: project,
+            }],
+        )
+        .await
+        .unwrap();
+    let before = f.counts().await;
+    assert!(f.store.undo_change_set(&deleted.undo_token).await.is_err());
+    assert_eq!(f.counts().await, before);
+    assert!(f.snapshot(&f.task).await.deleted);
+    f.store
+        .undo_change_set(&project_deleted.undo_token)
+        .await
+        .unwrap();
+    f.store.undo_change_set(&deleted.undo_token).await.unwrap();
+    assert!(!f.snapshot(&f.task).await.deleted);
+}
+
+#[tokio::test]
+async fn management_rename_undo_ignores_unowned_references_but_checks_metadata() {
+    let mut f = Fixture::new().await;
+    let project = f.snapshot(&f.task).await.project_id;
+    let renamed = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![ChangeOp::RenameProject {
+                project_id: project.clone(),
+                name: "Renamed".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let mut fields = capture("Independent");
+    fields.project = Some("renamed".into());
+    let independent = f
+        .store
+        .capture_queue_task(&f.workspace, fields)
+        .await
+        .unwrap();
+    f.store.undo_change_set(&renamed.undo_token).await.unwrap();
+    assert_eq!(
+        f.store
+            .task_detail(&f.workspace, &independent.task_id)
+            .await
+            .unwrap()
+            .project_key,
+        "core"
+    );
+    let renamed = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![ChangeOp::RenameProject {
+                project_id: project.clone(),
+                name: "Renamed".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let later = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![ChangeOp::RenameProject {
+                project_id: project,
+                name: "Elsewhere".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let before = f.counts().await;
+    assert!(f.store.undo_change_set(&renamed.undo_token).await.is_err());
+    assert_eq!(f.counts().await, before);
+    f.store.undo_change_set(&later.undo_token).await.unwrap();
+    f.store.undo_change_set(&renamed.undo_token).await.unwrap();
+}
+
+#[tokio::test]
+async fn management_project_delete_guards_rename_revival_and_undo() {
+    let mut f = Fixture::new().await;
+    let project = f.snapshot(&f.task).await.project_id;
+    let before = f.counts().await;
+    let error = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                create("unwritten"),
+                ChangeOp::DeleteProject {
+                    project_id: project.clone(),
+                },
+            ],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.operation_index, Some(1));
+    assert_eq!(f.counts().await, before);
+    let result = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                ChangeOp::DeleteTask {
+                    target: existing(&f.task),
+                },
+                ChangeOp::RenameProject {
+                    project_id: project.clone(),
+                    name: "Renamed".into(),
+                },
+                ChangeOp::DeleteProject {
+                    project_id: project.clone(),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    assert!(
+        f.db.find_project_by_id(&f.workspace, &project)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    f.store.undo_change_set(&result.undo_token).await.unwrap();
+    assert_eq!(
+        f.db.find_project_by_id(&f.workspace, &project)
+            .await
+            .unwrap()
+            .unwrap()
+            .key,
+        "core"
+    );
+    assert!(!f.snapshot(&f.task).await.deleted);
+    let deleted = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                ChangeOp::DeleteTask {
+                    target: existing(&f.task),
+                },
+                ChangeOp::DeleteProject {
+                    project_id: project.clone(),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    let revived = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![ChangeOp::CreateProject {
+                project_id: project.clone(),
+                name: "Core".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    assert!(
+        f.db.find_project_by_id(&f.workspace, &project)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    f.store.undo_change_set(&revived.undo_token).await.unwrap();
+    assert!(
+        f.db.find_project_by_id(&f.workspace, &project)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    f.store.undo_change_set(&deleted.undo_token).await.unwrap();
+    assert!(!f.snapshot(&f.task).await.deleted);
+}
+
+#[tokio::test]
+async fn management_project_history_constraints_and_atomic_rollback() {
+    let mut f = Fixture::new().await;
+    let project = ProjectId::new();
+    let created = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![ChangeOp::CreateProject {
+                project_id: project.clone(),
+                name: "Empty".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let before = f.counts().await;
+    let error = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                ChangeOp::DeleteProject {
+                    project_id: project.clone(),
+                },
+                ChangeOp::RenameProject {
+                    project_id: project.clone(),
+                    name: "No".into(),
+                },
+            ],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.operation_index, Some(1));
+    assert_eq!(f.counts().await, before);
+    sqlx::query("INSERT INTO project_paths(workspace_id, project_id, path) VALUES (?, ?, ?)")
+        .bind(&f.workspace)
+        .bind(&project)
+        .bind("/fixture/garden")
+        .execute(&mut f.conn)
+        .await
+        .unwrap();
+    assert!(
+        f.store
+            .apply_change_set(
+                &f.workspace,
+                vec![ChangeOp::DeleteProject {
+                    project_id: project.clone()
+                }]
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("path-mapping")
+    );
+    assert!(f.store.undo_change_set(&created.undo_token).await.is_err());
+    sqlx::query("DELETE FROM project_paths WHERE project_id = ?")
+        .bind(&project)
+        .execute(&mut f.conn)
+        .await
+        .unwrap();
+    f.store.undo_change_set(&created.undo_token).await.unwrap();
+}
+
+#[tokio::test]
+async fn management_project_delete_restore_and_creation_undo_sync_replay() {
+    let f = Fixture::new().await;
+    let server = EncryptedSyncServer::new().await;
+    server.sync(&f.db).await.unwrap();
+    let peer_path = f._dir.path().join("management-peer.sqlite");
+    let peer_db = open_blank_database(&peer_path).await.unwrap();
+    server.sync(&peer_db).await.unwrap();
+    let id = ProjectId::new();
+    let created = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                ChangeOp::CreateProject {
+                    project_id: id.clone(),
+                    name: "Garden".into(),
+                },
+                ChangeOp::RenameProject {
+                    project_id: id.clone(),
+                    name: "Renamed garden".into(),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    f.store.undo_change_set(&created.undo_token).await.unwrap();
+    server.sync(&f.db).await.unwrap();
+    server.sync(&peer_db).await.unwrap();
+    assert!(
+        peer_db
+            .find_project_by_id(&f.workspace, &id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let revived = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![ChangeOp::CreateProject {
+                project_id: id.clone(),
+                name: "Garden".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let deleted = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![ChangeOp::DeleteProject {
+                project_id: id.clone(),
+            }],
+        )
+        .await
+        .unwrap();
+    server.sync(&f.db).await.unwrap();
+    server.sync(&peer_db).await.unwrap();
+    f.store.undo_change_set(&deleted.undo_token).await.unwrap();
+    server.sync(&f.db).await.unwrap();
+    server.sync(&peer_db).await.unwrap();
+    assert!(
+        peer_db
+            .list_projects(&f.workspace, None)
+            .await
+            .unwrap()
+            .iter()
+            .any(|p| p.id == id)
+    );
+    f.store.undo_change_set(&revived.undo_token).await.unwrap();
+    server.sync(&f.db).await.unwrap();
+    let fresh_path = f._dir.path().join("management-fresh.sqlite");
+    let fresh = open_blank_database(&fresh_path).await.unwrap();
+    server.sync(&fresh).await.unwrap();
+    assert!(
+        fresh
+            .find_project_by_id(&f.workspace, &id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn management_project_deletion_counts_all_tasks_and_names_reserved_by_history() {
+    let mut f = Fixture::new().await;
+    let core = f.snapshot(&f.task).await.project_id;
+    f.store
+        .edit_task(
+            &f.workspace,
+            &f.task,
+            TaskEdit {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        f.store
+            .apply_change_set(
+                &f.workspace,
+                vec![ChangeOp::DeleteProject {
+                    project_id: core.clone()
+                }]
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("project-has-tasks")
+    );
+    let old = ProjectId::new();
+    f.store
+        .apply_change_set(
+            &f.workspace,
+            vec![ChangeOp::CreateProject {
+                project_id: old.clone(),
+                name: "Old".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    f.store
+        .apply_change_set(
+            &f.workspace,
+            vec![ChangeOp::DeleteProject { project_id: old }],
+        )
+        .await
+        .unwrap();
+    let before = f.counts().await;
+    let error = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                create("unwritten"),
+                ChangeOp::RenameProject {
+                    project_id: core,
+                    name: "Old".into(),
+                },
+            ],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.operation_index, Some(1));
+    assert!(error.to_string().contains("project-exists"));
+    assert_eq!(f.counts().await, before);
+}
+
+#[tokio::test]
+async fn management_project_recurrence_guard_keeps_history_and_paths_untouched() {
+    let mut f = Fixture::new().await;
+    let occurrence = f.recurring().await;
+    let project = f.snapshot(&f.task).await.project_id;
+    let before = f.counts().await;
+    let error = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                create("unwritten"),
+                ChangeOp::DeleteProject {
+                    project_id: project.clone(),
+                },
+            ],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.operation_index, Some(1));
+    assert!(error.to_string().contains("project-has-recurrence"));
+    assert_eq!(f.counts().await, before);
+    let error = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![ChangeOp::DeleteTask {
+                target: existing(&occurrence),
+            }],
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("recurrence-current-delete"));
+    f.exec("UPDATE recurrence_series SET state = 'paused'")
+        .await;
+    assert!(
+        f.store
+            .apply_change_set(
+                &f.workspace,
+                vec![ChangeOp::DeleteProject {
+                    project_id: project
+                }]
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("project-has-recurrence")
+    );
+}
+
+#[tokio::test]
+async fn management_stable_project_capture_context_and_late_undo_rollback() {
+    let mut f = Fixture::new().await;
+    let id = ProjectId::new();
+    let mut fields = capture("In garden");
+    fields.project = Some("garden".into());
+    let applied = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                ChangeOp::CreateProject {
+                    project_id: id.clone(),
+                    name: "Garden".into(),
+                },
+                ChangeOp::RenameProject {
+                    project_id: id.clone(),
+                    name: "New garden".into(),
+                },
+                ChangeOp::CreateInProject {
+                    local_id: "a".into(),
+                    fields,
+                    project_id: id.clone(),
+                    is_epic: false,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        f.store
+            .task_detail(&f.workspace, &applied.created["a"].task_id)
+            .await
+            .unwrap()
+            .project_key,
+        "new-garden"
+    );
+    let context = f
+        .store
+        .project_change_context(&f.workspace, &id.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!context.deleted);
+    let foreign = f.db.create_workspace("foreign-management").await.unwrap();
+    assert!(
+        f.store
+            .project_change_context(&foreign.id, &id.to_string())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    f.store.undo_change_set(&applied.undo_token).await.unwrap();
+    assert!(
+        f.store
+            .project_change_context(&f.workspace, "garden")
+            .await
+            .unwrap()
+            .unwrap()
+            .deleted
+    );
+    let core = f.snapshot(&f.task).await.project_id;
+    let deleted = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![
+                ChangeOp::DeleteTask {
+                    target: existing(&f.task),
+                },
+                ChangeOp::DeleteProject {
+                    project_id: core.clone(),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    let before = f.counts().await;
+    f.exec("CREATE TRIGGER reject_restore BEFORE UPDATE OF deleted ON tasks WHEN NEW.deleted = 0 BEGIN SELECT RAISE(ABORT, 'restore rejected'); END;").await;
+    assert!(f.store.undo_change_set(&deleted.undo_token).await.is_err());
+    assert_eq!(f.counts().await, before);
+    assert!(
+        f.db.find_project_by_id(&f.workspace, &core)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    f.exec("DROP TRIGGER reject_restore").await;
+    f.store.undo_change_set(&deleted.undo_token).await.unwrap();
+}
+
+#[tokio::test]
+async fn management_separate_relationship_receipts_reverse_without_history_rewrites() {
+    let f = Fixture::new().await;
+    let other = f
+        .store
+        .capture_queue_task(&f.workspace, capture("Other"))
+        .await
+        .unwrap()
+        .task_id;
+    let first = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![ChangeOp::SetRelated {
+                target: existing(&f.task),
+                other: existing(&other),
+                linked: true,
+            }],
+        )
+        .await
+        .unwrap();
+    let second = f
+        .store
+        .apply_change_set(
+            &f.workspace,
+            vec![ChangeOp::SetRelated {
+                target: existing(&f.task),
+                other: existing(&other),
+                linked: false,
+            }],
+        )
+        .await
+        .unwrap();
+    f.store.undo_change_set(&second.undo_token).await.unwrap();
+    f.store.undo_change_set(&first.undo_token).await.unwrap();
+    assert!(
+        f.store
+            .task_detail(&f.workspace, &f.task)
+            .await
+            .unwrap()
+            .related
+            .is_empty()
+    );
 }
 
 fn capture(title: &str) -> TaskCapture {
