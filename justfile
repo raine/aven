@@ -17,8 +17,21 @@ check-fast-readonly: (_portable-check "fast-readonly")
 _portable-check name:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [[ ${RROUTE:-auto} == 0 || ${RROUTE_SIDE:-} == local || ${RROUTE_SIDE:-} == remote ||
-          ( ${RROUTE:-auto} == auto && -z ${RROUTE_HOST:-} ) ]]; then
+    if [[ ${RROUTE:-auto} == 0 || ${RROUTE_SIDE:-} == local || ${RROUTE_SIDE:-} == remote ]]; then
+        exec checkle run "$1"
+    fi
+    has_alias() {
+        local host
+        host=$(ssh -G "$1" 2>/dev/null | awk '$1 == "hostname" { print $2 }') || return 1
+        [[ -n $host && $host != "$1" ]]
+    }
+    if [[ ! ${RROUTE_HOST+x} ]] && has_alias cachy-remote; then
+        export RROUTE_HOST=cachy-remote
+    fi
+    if [[ -n ${RROUTE_HOST-} && ! ${RROUTE_WAKE_RELAY+x} ]] && has_alias wake-relay; then
+        export RROUTE_WAKE_RELAY=wake-relay
+    fi
+    if [[ ${RROUTE:-auto} == auto && -z ${RROUTE_HOST:-} ]]; then
         exec checkle run "$1"
     fi
     if [[ ${RROUTE:-auto} == auto ]] && ! command -v rroute >/dev/null; then

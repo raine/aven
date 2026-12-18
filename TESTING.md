@@ -20,38 +20,11 @@ names containing the same text. `test-target` runs the named integration-test
 target; target names use Rust/Cargo naming, such as `cli_local` for
 `tests/cli_local.rs`.
 
-## Route read-only checks
+## Read-only checks
 
-`just check-fast-readonly` and `just format-check` run locally by default.
-Set `RROUTE_HOST` to an SSH alias for an rroute worker with Checkle,
-cargo-machete, and the Rust toolchain from `rroute.toml`, including rustfmt.
-
-```sh
-RROUTE_HOST=linux-builder just check-fast-readonly
-RROUTE=0 just check-fast-readonly
-RROUTE=1 RROUTE_HOST=linux-builder just check-fast-readonly
-```
-
-Automatic mode falls back to local checks when rroute is unavailable or
-dispatch fails before the remote command starts. Once `fast-readonly` starts
-on the worker, a missing or unusable Checkle or cargo-machete fails the route
-with status 78. When Checkle runs, the route returns its exit status as-is.
-
-Each remote Checkle run in `fast-readonly` gets a fresh directory under
-`.rroute-fast-readonly-logs/`. The route pulls those default logs even when
-checks fail. A failed tool preflight produces no logs for that run, and prior
-runs remain in their own local directories. A custom `--log-dir` is pulled
-only when it points inside `.rroute-fast-readonly-logs/` on the worker.
-The `format-check` route pulls its default log to `.rroute-format-check-logs/`
-on success or failure. A custom `--log-dir` is pulled only when it points
-inside `.rroute-format-check-logs/` on the worker. When the default directory
-is absent, rroute can warn about the missing pull source and still return
-Checkle's exit status.
-
-The Git pre-commit hook always runs its checks locally against the staged
-contents. When run directly, `just pre-commit` and `just check` use the routing
-settings for the read-only checks and run migration ordering in the original
-checkout after those checks pass. Clippy and tests run on the invoking machine.
+Run `just check-fast-readonly` for formatting and unused dependency checks,
+or `just format-check` for formatting alone. The Git pre-commit hook checks
+the staged contents.
 
 ## Test quality
 
