@@ -50,7 +50,7 @@ for m in tarfile.open(sys.argv[1]):
     kind = "dir" if m.isdir() else "file" if m.isreg() else "other"
     print(kind, oct(m.mode & 0o777), m.name)' "$archive")
 printf '%s\n' "$entries"
-if grep -v '^\(dir\|file\) [0-7o]* aven-desktop\(/\|$\)' <<<"$entries" | grep -q .; then
+if grep -v '^\(dir\|file\) [0-7o]* aven-desktop\(/\|$\)' <<<"$entries" | grep . >/dev/null; then
   fail "archive may hold only directories and regular files under aven-desktop/"
 fi
 grep -q '^file 0o755 aven-desktop/aven$' <<<"$entries" || fail "aven-desktop/aven is missing or not executable"

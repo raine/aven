@@ -37,7 +37,7 @@ app="$tmp/app/Aven.app"
 
 [[ $("$create" "$app" "$tmp/Aven.dmg") == "$tmp/Aven.dmg" ]] || fail "unexpected image path"
 "$check" "$tmp/Aven.dmg" "$app" >/dev/null || fail "created image did not pass its check"
-/usr/bin/hdiutil imageinfo "$tmp/Aven.dmg" | grep -q 'Format: UDZO' || fail "image is not compressed"
+/usr/bin/hdiutil imageinfo "$tmp/Aven.dmg" | grep 'Format: UDZO' >/dev/null || fail "image is not compressed"
 /usr/bin/hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$tmp/mount" "$tmp/Aven.dmg"
 [[ $(/usr/bin/xattr -px com.apple.FinderInfo "$tmp/mount" | tr -d ' \n') == 00000000000000000400* ]] ||
   fail "volume icon flag is not set"

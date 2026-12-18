@@ -184,8 +184,8 @@ extract_app() {
         log_error "Could not read $archive"
         exit 1
     fi
-    if printf '%s\n' "$entries" | grep -v '^Aven\.app/' | grep -q . ||
-        printf '%s\n' "$entries" | grep -Eq '(^|/)\.\.(/|$)'; then
+    if grep -v '^Aven\.app/' <<<"$entries" | grep . >/dev/null ||
+        grep -Eq '(^|/)\.\.(/|$)' <<<"$entries"; then
         log_error "$archive contains entries outside Aven.app"
         exit 1
     fi

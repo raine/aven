@@ -39,7 +39,7 @@ cp "$binary" "$tmp/expected"
 
 # Control: plain bsdtar adds the AppleDouble entry the updater rejects.
 tar -C "$tmp/in" -czf "$tmp/plain.tar.gz" aven
-entries "$tmp/plain.tar.gz" | grep -q ' \._aven$' || fail "control archive has no ._aven entry"
+entries "$tmp/plain.tar.gz" | grep ' \._aven$' >/dev/null || fail "control archive has no ._aven entry"
 
 "$package" "$binary" "$tmp/aven.tar.gz"
 listing=$(entries "$tmp/aven.tar.gz")

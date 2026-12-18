@@ -44,7 +44,7 @@ Contents/Resources/Aven.icns'
 [[ $(cd "$app" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort) == "$expected_layout" ]] ||
   fail "unexpected bundle layout"
 # The system attaches com.apple.provenance, which cannot be cleared and codesign accepts.
-if /usr/bin/xattr -r "$app" | grep -qv ': com\.apple\.provenance$'; then
+if /usr/bin/xattr -r "$app" | grep -v ': com\.apple\.provenance$' >/dev/null; then
   fail "bundle carries extended attributes"
 fi
 

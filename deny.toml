@@ -19,6 +19,8 @@ ignore = [
     { id = "RUSTSEC-2024-0436", reason = "paste is required by GPUI's dependencies" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser is required by GPUI's text stack" },
     { id = "RUSTSEC-2026-0206", reason = "rustybuzz is required by GPUI's text stack" },
+    { id = "RUSTSEC-2026-0543", reason = "Chrono is used by Aven and still required by GPUI and rmcp" },
+    { id = "RUSTSEC-2026-0555", reason = "Aven uses chrono-tz for time zone rules in recurrence and reminders" },
 ]
 
 [licenses]
