@@ -44,8 +44,9 @@ target; target names use Rust/Cargo naming, such as `cli_local` for
 ## Read-only checks
 
 Run `just check-fast-readonly` for formatting and unused dependency checks,
-or `just format-check` for formatting alone. The Git pre-commit hook checks
-the staged contents.
+or `just format-check` for formatting alone. The Git pre-commit hook only
+formats staged files. It leaves unstaged changes in place. Run `just check`
+to include migration ordering and Clippy.
 
 ## Test quality
 
@@ -267,12 +268,9 @@ change affects a consumer, check both packages. Include `--features desktop`
 when checking the root app's Desktop integration. Database migration or SQLx
 query/metadata changes also need `just sqlx-check`.
 
-The pre-commit hook runs format, dependency/static-safety, and migration-order
-checks; it does not infer affected packages from staged paths. For coordinated
-worktree changes, each agent runs `just check-package` for its affected package
-before handoff. The coordinator/integrator relies on the existing pre-push hook
-to run `just check-full` once, after integrating the changes. Do not repeat the
-full gate in every worktree.
+For coordinated worktree changes, each agent runs `just check-package` for
+its affected package before handoff. The coordinator runs `just check-full`
+once after integration. The pre-push hook does not run checks.
 
 ## Full gate on the integrated tree
 

@@ -55,7 +55,7 @@ migration-order:
 migration-new name:
     @scripts/new-migration {{name}}
 
-# Run commit-time checks without mutating files
+# Run formatting, dependency and migration checks on demand
 pre-commit: check-fast-readonly migration-order
 
 # Run SQLx validation deferred until workmux merge
