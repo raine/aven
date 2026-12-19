@@ -25,9 +25,9 @@ Git history checks, SQLx change detection and the Git pre-commit hook stay
 local. Commands that update source files or produce native builds also run
 locally.
 
-## Desktop screenshots
+## Desktop screenshots and video
 
-For Linux layout and visual checks, render the actual Aven Desktop view
+For screenshots and video on Linux, render the actual Aven Desktop view
 offscreen with GPUI's headless WGPU renderer. This works without an X11 or
 Wayland session. Use an isolated database and fixture data. On a remote
 worker, run the build and capture through `rroute exec`.
@@ -39,7 +39,15 @@ worker, run the build and capture through `rroute exec`.
    `gpui_platform::current_headless_renderer`.
 3. Open the view at the intended window size and drive the event loop until
    the requested state has painted. Call `capture_screenshot` with the window
-   handle, save the image as a PNG and inspect it before sharing.
+   handle to capture a frame. For a still, save the frame as a PNG and
+   inspect it before sharing.
+
+For video, keep the same window and dimensions throughout the recording.
+Drive the interaction and capture successive frames as the view repaints.
+Preserve frame timestamps when encoding so pauses and transitions play at
+their original speed. If the harness advances a simulated clock at fixed
+intervals, encode at the corresponding frame rate. Watch the finished clip
+to check timing, legibility and dropped frames.
 
 Use a native session for compositor behavior, focus and platform-specific
 font checks. The release smoke test in `scripts/check-linux-desktop-release`
