@@ -2,8 +2,8 @@
 use std::fs;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 use std::io;
-#[cfg(all(not(test), any(target_os = "macos", target_os = "linux")))]
-use std::io::Write;
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+use std::io::{IsTerminal, Write};
 #[cfg(all(target_os = "linux", not(test)))]
 use std::io::{Read, Seek};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -459,18 +459,20 @@ pub(super) fn copy_with_osc52(
 
 #[cfg(all(not(test), any(target_os = "macos", target_os = "linux")))]
 fn write_osc52(value: &str) -> io::Result<()> {
-    let sequence = osc52_sequence(value);
     match std::fs::OpenOptions::new().write(true).open("/dev/tty") {
-        Ok(mut tty) => {
-            tty.write_all(sequence.as_bytes())?;
-            tty.flush()
-        }
-        Err(_) => {
-            let mut stdout = io::stdout();
-            stdout.write_all(sequence.as_bytes())?;
-            stdout.flush()
-        }
+        Ok(mut tty) => write_terminal_clipboard(&mut tty, value),
+        Err(_) => write_terminal_clipboard(&mut io::stdout(), value),
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn write_terminal_clipboard(output: &mut (impl Write + IsTerminal), value: &str) -> io::Result<()> {
+    // Clipboard text can include pairing invitations. Keep it out of pipes and logs.
+    if !output.is_terminal() {
+        return Err(io::Error::other("no terminal for clipboard copy"));
+    }
+    output.write_all(osc52_sequence(value).as_bytes())?;
+    output.flush()
 }
 
 #[cfg(all(not(test), any(target_os = "macos", target_os = "linux")))]
@@ -569,6 +571,13 @@ mod tests {
     #[test]
     fn osc52_sequence_base64_encodes_utf8_with_bel_terminator() {
         assert_eq!(osc52_sequence("할일 ✓"), "\x1b]52;c;7ZWg7J28IOKckw==\x07");
+    }
+
+    #[test]
+    fn refuses_to_write_clipboard_text_to_redirected_output() {
+        let mut file = tempfile::tempfile().unwrap();
+        assert!(write_terminal_clipboard(&mut file, "invitation").is_err());
+        assert_eq!(file.metadata().unwrap().len(), 0);
     }
 
     #[test]

@@ -66,9 +66,11 @@ If `Ctrl-Enter` inserts a newline, open a fresh Alacritty window, reapply the tm
 
 ## Copy over SSH and in multiplexers
 
-TUI copy commands use `pbcopy` on macOS and `wl-copy` or `xclip` on Linux. Over SSH, or inside tmux, Zellij, or Herdr, Aven also sends an OSC 52 escape sequence so the terminal you are looking at copies the text, even when Aven runs on another machine. Elsewhere, Aven sends OSC 52 only when the native copy fails, such as on a Linux host without `wl-copy` or `xclip`.
+TUI copy commands use `pbcopy` on macOS and `wl-copy` or `xclip` on Linux. Over SSH or inside tmux, Zellij, or Herdr, Aven also asks your terminal to copy the text using OSC 52. This can put the text on both the remote and local clipboards, including when you copy a pairing invitation. In other sessions, Aven tries OSC 52 only if the native command fails.
 
-Your terminal must allow OSC 52 clipboard writes. tmux ignores them from applications by default; add this to `~/.tmux.conf`:
+If Aven reports a copy but you still paste the previous text, check that your terminal allows OSC 52 writes and that each multiplexer forwards them. Aven cannot tell whether the terminal accepted the request.
+
+tmux ignores clipboard writes from applications by default. To allow them for all programs running in tmux, add this to `~/.tmux.conf`:
 
 ```text
 set -g set-clipboard on
