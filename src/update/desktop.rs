@@ -235,6 +235,7 @@ impl Updates for DesktopUpdater {
                 url: notes_url(&format!("v{}", release.version)),
                 version: release.version.to_string(),
                 date: release.date,
+                intro: release.intro,
                 groups: release
                     .groups
                     .into_iter()

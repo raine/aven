@@ -84,6 +84,8 @@ pub struct ReleaseNotes {
     pub date: Option<String>,
     /// The release's page, which has the same notes.
     pub url: String,
+    /// Markdown before the first list entry.
+    pub intro: String,
     pub groups: Vec<NotesGroup>,
 }
 
@@ -712,7 +714,13 @@ fn release_date(date: &str) -> String {
 /// entries as Markdown.
 pub(crate) struct NotesView {
     span: Span,
-    releases: Vec<(ReleaseNotes, Vec<Entity<Editor>>)>,
+    releases: Vec<ReleaseView>,
+}
+
+struct ReleaseView {
+    release: ReleaseNotes,
+    intro: Option<Entity<Editor>>,
+    editors: Vec<Entity<Editor>>,
 }
 
 fn megabytes(bytes: u64) -> String {
@@ -799,7 +807,13 @@ impl Root {
                                 self.note_view(&list, window, cx)
                             })
                             .collect();
-                        (release, editors)
+                        let intro = (!release.intro.is_empty())
+                            .then(|| self.note_view(&release.intro, window, cx));
+                        ReleaseView {
+                            release,
+                            intro,
+                            editors,
+                        }
                     })
                     .collect();
                 self.update_notes = Some(NotesView { span, releases });
@@ -880,64 +894,68 @@ impl Root {
                 div()
                     .px(px(16.))
                     .pb(px(10.))
-                    .children(
-                        view.releases
-                            .iter()
-                            .enumerate()
-                            .map(|(at, (release, editors))| {
-                                div()
-                                    .pt(px(12.))
-                                    .pb(px(4.))
-                                    .when(at > 0, |section| {
-                                        section.mt(px(4.)).border_t_1().border_color(t.line)
-                                    })
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_baseline()
-                                            .gap(px(8.))
-                                            .mb(px(4.))
-                                            .child(
-                                                div()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(t.ink)
-                                                    .child(release.version.clone()),
-                                            )
-                                            .when_some(release.date.as_deref(), |row, date| {
-                                                row.child(
-                                                    div()
-                                                        .text(Text::Secondary)
-                                                        .text_color(t.faint)
-                                                        .child(release_date(date)),
-                                                )
-                                            }),
-                                    )
-                                    .children(release.groups.iter().zip(editors).map(
-                                        |(group, editor)| {
+                    .children(view.releases.iter().enumerate().map(
+                        |(
+                            at,
+                            ReleaseView {
+                                release,
+                                intro,
+                                editors,
+                            },
+                        )| {
+                            div()
+                                .pt(px(12.))
+                                .pb(px(4.))
+                                .when(at > 0, |section| {
+                                    section.mt(px(4.)).border_t_1().border_color(t.line)
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_baseline()
+                                        .gap(px(8.))
+                                        .mb(px(4.))
+                                        .child(
                                             div()
-                                                .when_some(
-                                                    group.heading.as_ref(),
-                                                    |block, heading| {
-                                                        block.child(
-                                                            div()
-                                                                .mt(px(8.))
-                                                                .mb(px(4.))
-                                                                .font_family(MONO)
-                                                                .text(Text::Caption)
-                                                                .text_color(if group.breaking {
-                                                                    t.bad
-                                                                } else {
-                                                                    t.faint
-                                                                })
-                                                                .child(heading.to_uppercase()),
-                                                        )
-                                                    },
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(t.ink)
+                                                .child(release.version.clone()),
+                                        )
+                                        .when_some(release.date.as_deref(), |row, date| {
+                                            row.child(
+                                                div()
+                                                    .text(Text::Secondary)
+                                                    .text_color(t.faint)
+                                                    .child(release_date(date)),
+                                            )
+                                        }),
+                                )
+                                .when_some(intro.clone(), |section, editor| {
+                                    section.child(div().mb(px(6.)).child(editor))
+                                })
+                                .children(release.groups.iter().zip(editors).map(
+                                    |(group, editor)| {
+                                        div()
+                                            .when_some(group.heading.as_ref(), |block, heading| {
+                                                block.child(
+                                                    div()
+                                                        .mt(px(8.))
+                                                        .mb(px(4.))
+                                                        .font_family(MONO)
+                                                        .text(Text::Caption)
+                                                        .text_color(if group.breaking {
+                                                            t.bad
+                                                        } else {
+                                                            t.faint
+                                                        })
+                                                        .child(heading.to_uppercase()),
                                                 )
-                                                .child(editor.clone())
-                                        },
-                                    ))
-                            }),
-                    )
+                                            })
+                                            .child(editor.clone())
+                                    },
+                                ))
+                        },
+                    ))
                     .into_any_element()
             }
             Some(Notes::Failed) => {

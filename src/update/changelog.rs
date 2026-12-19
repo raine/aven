@@ -193,6 +193,7 @@ pub(crate) struct ReleaseNotes {
     pub(crate) version: Version,
     /// The release date as the changelog writes it, `YYYY-MM-DD`.
     pub(crate) date: Option<String>,
+    pub(crate) intro: String,
     pub(crate) groups: Vec<NotesGroup>,
 }
 
@@ -260,7 +261,12 @@ pub(crate) fn releases_between(
     installed: &Version,
     offered: &Version,
 ) -> Vec<ReleaseNotes> {
-    let mut releases: Vec<(Version, Option<String>, Vec<String>)> = Vec::new();
+    #[derive(Default)]
+    struct Body {
+        intro: Vec<String>,
+        entries: Vec<String>,
+    }
+    let mut releases = Vec::new();
     let mut open = false;
     for line in markdown.lines() {
         if let Some(heading) = line.strip_prefix("## ") {
@@ -269,15 +275,17 @@ pub(crate) fn releases_between(
                 continue;
             };
             if version > *installed && version <= *offered {
-                releases.push((version, date, Vec::new()));
+                releases.push((version, date, Body::default()));
                 open = true;
             }
-        } else if open && let Some((_, _, entries)) = releases.last_mut() {
+        } else if open && let Some((_, _, body)) = releases.last_mut() {
             if let Some(entry) = line.strip_prefix("- ") {
-                entries.push(entry.trim().to_string());
+                body.entries.push(entry.trim().to_string());
+            } else if body.entries.is_empty() {
+                body.intro.push(line.to_owned());
             } else if line.starts_with(' ')
                 && !line.trim().is_empty()
-                && let Some(last) = entries.last_mut()
+                && let Some(last) = body.entries.last_mut()
             {
                 last.push(' ');
                 last.push_str(line.trim());
@@ -287,10 +295,11 @@ pub(crate) fn releases_between(
     releases.sort_by(|a, b| b.0.cmp(&a.0));
     releases
         .into_iter()
-        .map(|(version, date, entries)| ReleaseNotes {
+        .map(|(version, date, body)| ReleaseNotes {
             version,
             date,
-            groups: group_entries(entries),
+            intro: body.intro.join("\n").trim().to_owned(),
+            groups: group_entries(body.entries),
         })
         .collect()
 }
@@ -438,6 +447,18 @@ mod tests {
         ] {
             assert!(parse_changelog(source).is_err(), "{source:?}");
         }
+    }
+
+    #[test]
+    fn intro_keeps_markdown_and_stays_with_its_release() {
+        let intro = "Still here.\n\nSee [one](https://one.test) and [two](https://two.test).";
+        let notes = format!(
+            "## v1.2.0\n\n{intro}\n\n- Fix: A bug.\n  More detail.\n\n## v1.1.0\n- New: Search."
+        );
+        let releases = releases_between(&notes, &v("1.0.0"), &v("1.2.0"));
+        assert_eq!(releases[0].intro, intro);
+        assert_eq!(releases[0].groups[0].entries, ["A bug. More detail."]);
+        assert!(releases[1].intro.is_empty());
     }
 
     #[test]
