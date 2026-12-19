@@ -25,6 +25,28 @@ Git history checks, SQLx change detection and the Git pre-commit hook stay
 local. Commands that update source files or produce native builds also run
 locally.
 
+## Desktop screenshots
+
+For Linux layout and visual checks, render the actual Aven Desktop view
+offscreen with GPUI's headless WGPU renderer. This works without an X11 or
+Wayland session. Use an isolated database and fixture data. On a remote
+worker, run the build and capture through `rroute exec`.
+
+When preparing a capture harness, follow Chasm's Linux demo approach:
+
+1. Enable `test-support` on `gpui` and `gpui_platform` for the harness.
+   Use `gpui_wgpu` from the same Zed revision as Aven.
+2. Create a `gpui::HeadlessAppContext` with `with_platform`, passing
+   `gpui_wgpu::CosmicTextSystem`, the app's assets and
+   `gpui_platform::current_headless_renderer`.
+3. Open the view at the intended window size and drive the event loop until
+   the requested state has painted. Call `capture_screenshot` with the window
+   handle, save the image as a PNG and inspect it before sharing.
+
+Use a native session for compositor behavior, focus and platform-specific
+font checks. The release smoke test in `scripts/check-linux-desktop-release`
+uses Xvfb to verify that the installed app opens an X11 window.
+
 ## Focused iteration
 
 Focused tests use the full suite's `SQLX_OFFLINE=true` and `target/test`
