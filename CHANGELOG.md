@@ -3,10 +3,15 @@ title: Changelog
 description: Release notes for aven.
 ---
 
-## Unreleased
+## v0.1.57 (2026-12-19)
 
-- Breaking: The `aven` crate on crates.io is no longer updated. Install from release binaries, install scripts, Homebrew, Nix, or a Git release tag instead; see [Getting started](https://aventasks.dev/getting-started/).
+Hey, the project is still very much alive. Just been focusing more on some [other](https://github.com/raine/draftmux) [projects](https://github.com/raine/chasm) lately.
+
+- New: Aven Desktop on macOS shows release notes directly in the update dialog. You can also read them after updating.
+- New: TUI copy commands can now reach your local clipboard over SSH and inside tmux, Zellij and Herdr using OSC 52. See [clipboard setup](https://aventasks.dev/tips/#copy-over-ssh-and-in-multiplexers). ([#49](https://github.com/raine/aven/pull/49))
 - Fix: Aven Desktop joins lines of a Markdown paragraph into flowing text, as GitHub does, so descriptions written with hard-wrapped lines no longer break mid-sentence. End a line with a backslash or two spaces to keep a line break.
+- Fix: Sync now checks whether task changes are up to date before giving up on repeated image transfer failures.
+- Breaking: The `aven` crate on crates.io is no longer updated. Install from release binaries, install scripts, Homebrew, Nix, or a Git release tag instead. See [Getting started](https://aventasks.dev/getting-started/).
 
 ## v0.1.56 (2026-11-12)
 
