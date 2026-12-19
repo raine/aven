@@ -1,5 +1,37 @@
 # Releases
 
+## Prepare the changelog
+
+The release commit writes `CHANGELOG.md` for the CLI, TUI and Desktop.
+When squashing a branch, preserve the user-visible changes and any
+`Changelog:` or `Breaking:` trailers in the squash message.
+
+On `main`, identify the previous binary release tag and verify it against
+the published release. Review the full messages and changes through the
+commit you plan to release.
+
+```sh
+previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*')
+release_head=$(git rev-parse HEAD)
+git log --reverse --format=full "$previous..$release_head"
+git diff --stat "$previous..$release_head"
+```
+
+Use the trailers as hints. Check the relevant diffs, including changes
+without trailers. Combine related commits into one bullet per user-visible
+change, account for reverts, and reconcile any existing `## Unreleased`
+entries. Omit internal work. Include migration steps for breaking changes.
+Keep each bullet on one source line and follow the existing prefixes.
+
+After approval, save the complete bullets without a heading in a temporary
+file outside the checkout. Pass it to the release helper, for example
+`just release --notes "$notes_file" --expect-head "$release_head"` for a
+patch. The helper writes the dated section in the release commit. Without
+`--notes`, it can promote an existing `## Unreleased` section unchanged
+and miss later commits.
+
+## Publish the binary and libraries
+
 `just release` bumps the binary version and creates the GitHub release tag using
 `cargo-release --skip-publish`. Additional options, such as `--dry-run` or
 `--continue`, are forwarded to the helper. The tag triggers
