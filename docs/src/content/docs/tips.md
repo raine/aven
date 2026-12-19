@@ -64,6 +64,18 @@ csi-u
 
 If `Ctrl-Enter` inserts a newline, open a fresh Alacritty window, reapply the tmux settings, and restart Aven. Use `Ctrl-s` when any terminal layer cannot preserve the modifier.
 
+## Copy over SSH and in multiplexers
+
+TUI copy commands use `pbcopy` on macOS and `wl-copy` or `xclip` on Linux. Over SSH or inside tmux, Zellij, or Herdr, Aven also asks your terminal to copy the text using OSC 52. This can put the text on both the remote and local clipboards, including when you copy a pairing invitation. In other sessions, Aven tries OSC 52 only if the native command fails.
+
+If Aven reports a copy but you still paste the previous text, check that your terminal allows OSC 52 writes and that each multiplexer forwards them. Aven cannot tell whether the terminal accepted the request.
+
+tmux ignores clipboard writes from applications by default. To allow them for all programs running in tmux, add this to `~/.tmux.conf`:
+
+```text
+set -g set-clipboard on
+```
+
 ## Troubleshoot image previews
 
 If task detail shows a text label instead of a picture, use the label and the checks below to find the cause. The attachment remains part of the task even when Aven cannot show a preview.
