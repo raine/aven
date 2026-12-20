@@ -196,6 +196,9 @@ async fn start_server_with_url(
     })
     .await;
     if let Ok(Some(url)) = ready {
+        // The worker runs under libtest, which writes a progress message to
+        // stdout after 60 seconds. A closed pipe can terminate the server.
+        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
         return (child, url);
     }
     let _ = child.start_kill();

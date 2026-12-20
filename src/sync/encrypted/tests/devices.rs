@@ -104,7 +104,7 @@ async fn cli_lists_and_removes_devices_with_resumable_removal() {
     let lose = Arc::new(AtomicBool::new(false));
     let url = start_relay(format!("http://127.0.0.1:{port}"), lose.clone()).await;
 
-    a.ok(&["add", "Seed task"]).await;
+    a.ok(&["add", "Seed task", "--project", "app"]).await;
     let error = failure(&a.run(&["sync", "device", "list"]).await);
     assert!(error.contains("sync-not-set-up"), "{error}");
     let setup = line_with(
@@ -230,7 +230,7 @@ async fn cli_lists_and_removes_devices_with_resumable_removal() {
 
     // Survivors keep syncing. The removed device keeps its local data but
     // can no longer sync or manage devices.
-    a.ok(&["add", "After removal"]).await;
+    a.ok(&["add", "After removal", "--project", "app"]).await;
     converge(&[&a, &b]).await;
     assert!(titles(&b).await.contains(&"After removal".to_string()));
     // A server refusal alone does not prove removal, so the hints name it
@@ -254,7 +254,8 @@ async fn cli_lists_and_removes_devices_with_resumable_removal() {
     let error = failure(&c.run(&["sync", "device", "remove", &a_id]).await);
     assert!(error.contains("may have removed this device"), "{error}");
     assert!(titles(&c).await.contains(&"Seed task".to_string()));
-    c.ok(&["add", "Local after removal"]).await;
+    c.ok(&["add", "Local after removal", "--project", "app"])
+        .await;
 
     // An uninterrupted removal completes in one call; the last device
     // cannot remove itself.
@@ -267,6 +268,6 @@ async fn cli_lists_and_removes_devices_with_resumable_removal() {
     assert_eq!(ids(&listing).0, vec![b_id.clone()]);
     let error = failure(&b.run(&["sync", "device", "remove", &b_id]).await);
     assert!(error.contains("sync-device-current"), "{error}");
-    b.ok(&["add", "Only device"]).await;
+    b.ok(&["add", "Only device", "--project", "app"]).await;
     converge(&[&b]).await;
 }
