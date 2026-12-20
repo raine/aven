@@ -142,15 +142,16 @@ pub(crate) fn authorization() -> Option<Result<Authorization>> {
     permission_child().map(|child| notify::authorization(child.as_ref()))
 }
 
+/// Canonical macOS guidance when notifications for Aven are denied.
+pub(crate) const DENIED_GUIDANCE: &str =
+    "turn on Allow notifications in System Settings > Notifications > Aven";
+
 /// What `aven daemon status` and `aven doctor` say about notifications, and
 /// what to do about it.
 pub(crate) fn describe(authorization: Authorization) -> (&'static str, Option<&'static str>) {
     match authorization {
         Authorization::Allowed => ("allowed", None),
-        Authorization::Denied => (
-            "denied",
-            Some("turn on Allow notifications in System Settings > Notifications > Aven"),
-        ),
+        Authorization::Denied => ("denied", Some(DENIED_GUIDANCE)),
         Authorization::NotAsked => (
             "not asked",
             Some("run `aven config set reminders.enabled true` in a terminal and choose Allow"),
@@ -251,7 +252,7 @@ fn send_notification(title: &str, message: &str) -> Result<()> {
 /// `aven internal notify`: the child side of [`notify::child`], in its own
 /// short-lived process.
 pub(crate) fn serve_child() -> Result<()> {
-    use std::io::{Read, Write};
+    use std::io::Read;
 
     let mut input = Vec::new();
     std::io::stdin().read_to_end(&mut input)?;
@@ -259,8 +260,17 @@ pub(crate) fn serve_child() -> Result<()> {
     let output = notify::child::serve(&input, &notify::un::InProcess)?;
     #[cfg(not(target_os = "macos"))]
     let output = notify::child::serve(&input, &Unbundled)?;
-    std::io::stdout().write_all(&output)?;
-    Ok(())
+    write_child_report(&mut std::io::stdout(), &output)
+}
+
+/// Writes the child's report to its caller, ignoring `BrokenPipe` when the
+/// parent already exited while waiting on an interactive permission prompt.
+fn write_child_report(writer: &mut impl std::io::Write, output: &[u8]) -> Result<()> {
+    match writer.write_all(output) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Clicks that open Aven Desktop on Linux.
@@ -453,6 +463,25 @@ mod tests {
     #[test]
     fn current_process_is_running() {
         assert!(process_is_running(std::process::id()));
+    }
+
+    #[test]
+    fn child_report_ignores_broken_pipe_but_propagates_other_io_errors() {
+        struct FailWriter(std::io::ErrorKind);
+        impl std::io::Write for FailWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::from(self.0))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        assert!(write_child_report(&mut FailWriter(std::io::ErrorKind::BrokenPipe), b"{}").is_ok());
+        assert!(
+            write_child_report(&mut FailWriter(std::io::ErrorKind::PermissionDenied), b"{}")
+                .is_err()
+        );
     }
 
     #[cfg(target_os = "macos")]

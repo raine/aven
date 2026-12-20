@@ -71,7 +71,7 @@ pub(crate) enum PointerEvent {
 pub(crate) struct TaskSurfaceView<'a> {
     pub(crate) store: &'a TuiStore,
     pub(crate) list: &'a ListSurface,
-    pub(crate) terminal_area: Rect,
+    pub(crate) sidebar_layout: Option<crate::tui::ui::SidebarLayout>,
     pub(crate) task_area: Rect,
     pub(crate) outside_sidebar: bool,
 }
@@ -80,12 +80,10 @@ pub(crate) fn route_task_surface(view: TaskSurfaceView<'_>, column: u16, row: u1
     let TaskSurfaceView {
         store,
         list,
-        terminal_area,
+        sidebar_layout,
         task_area,
         outside_sidebar,
     } = view;
-    let focus = list.focus();
-    let sidebar_visible = list.sidebar_visible();
     route_task_surface_hits(TaskSurfaceHits {
         lane_status: (outside_sidebar && store.view_state.is_columns())
             .then(|| {
@@ -137,12 +135,10 @@ pub(crate) fn route_task_surface(view: TaskSurfaceView<'_>, column: u16, row: u1
                 task_id: hit.task_id,
                 viewport_row: hit.viewport_row,
             }),
-        sidebar_entry: crate::tui::ui::sidebar_click_at_for(
+        sidebar_entry: crate::tui::ui::sidebar_click_in_layout(
             list.sidebar_entries(),
             list.sidebar_state(),
-            focus,
-            sidebar_visible,
-            terminal_area,
+            sidebar_layout,
             column,
             row,
         )

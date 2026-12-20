@@ -27,6 +27,7 @@ mod app_pairing;
 mod app_projects;
 mod app_recurrence;
 mod app_relationships;
+mod app_reminder_hint;
 mod app_search;
 mod app_sync_dialog;
 mod app_update;
@@ -203,6 +204,9 @@ async fn run_with_welcome_intro(
         }
         startup => {
             app.start_update_check();
+            if !show_welcome_intro {
+                app.start_reminder_hint_check().await;
+            }
             match startup {
                 launch::TuiStartup::Browse if show_welcome_intro => app.show_welcome_intro(),
                 launch::TuiStartup::Browse => app.maybe_open_onboarding().await,

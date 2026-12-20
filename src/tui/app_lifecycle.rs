@@ -152,6 +152,10 @@ impl App {
                 needs_redraw = true;
             }
 
+            if self.reminder_hint.needs_poll() && self.poll_reminder_hint(terminal.size()?).await {
+                needs_redraw = true;
+            }
+
             if self.poll_changelog().await {
                 needs_redraw = true;
             }
@@ -484,6 +488,7 @@ impl App {
             footer_choice_mode: self.footer_choice.as_ref().map(|choice| choice.mode),
             sidebar_visible: self.list.sidebar_visible(),
             update_badge: self.update.badge(),
+            reminder_hint: None,
             surface: if self.intake.view().add_task_only {
                 ViewSurface::AddTask
             } else {
@@ -501,6 +506,9 @@ impl App {
 
     pub(crate) fn render_frame(&mut self, frame: &mut ratatui::Frame) {
         let mut view = self.view_base();
+        view.reminder_hint = self
+            .visible_reminder_hint_at(frame.area().as_size())
+            .map(crate::tui::app_reminder_hint::ReminderHintBanner::view);
         view.overlay = self.overlay.as_ref().map(|state| {
             OverlayView::project(
                 state,
@@ -843,6 +851,7 @@ impl App {
 
     pub(super) fn has_time_based_redraw(&self) -> bool {
         self.notification.is_some()
+            || self.reminder_hint_animating()
             || self.sync.work_pending()
             || self.sync_ops.work_pending()
             || self.refresh_is_due()
@@ -891,6 +900,7 @@ impl App {
             || self.sync_ops.work_pending()
             || self.gist.work_pending()
             || self.update.work_pending()
+            || self.reminder_hint.work_pending()
             || self.changelog.work_pending()
             || self.custom_commands.work_pending()
         {

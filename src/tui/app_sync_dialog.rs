@@ -278,14 +278,15 @@ impl App {
         match installed {
             Ok(_)
                 if reminders
+                    && !self.reminder_hint.is_asking()
                     && tokio::task::spawn_blocking(crate::notification::not_asked).await? =>
             {
                 self.set_success(
                     "automatic sync is on; choose Allow when macOS asks about notifications",
                 );
                 // The question stays open only while its asker waits, so
-                // it waits on its own while the TUI goes on.
-                tokio::task::spawn_blocking(crate::notification::ask);
+                // it waits on a detached thread while the TUI goes on.
+                self.start_notification_permission_ask_from_sync();
             }
             Ok(_) => self.set_success("automatic sync is on"),
             Err(error) => self.set_error(format!(

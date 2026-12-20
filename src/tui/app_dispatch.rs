@@ -54,6 +54,7 @@ impl App {
     }
 
     async fn dispatch_routed_key(&mut self, key: KeyEvent, terminal_size: Size) -> Result<()> {
+        let visible_banner = self.visible_reminder_hint_at(terminal_size);
         let input = route_key(
             key,
             KeyRouteState {
@@ -74,6 +75,11 @@ impl App {
                         ))
                 ),
                 list_navigation: self.overlay.is_none() && self.detail.is_inactive(),
+                reminder_hint_visible: visible_banner.is_some(),
+                reminder_hint_can_ask: matches!(
+                    visible_banner,
+                    Some(crate::tui::app_reminder_hint::ReminderHintBanner::NotAsked { .. })
+                ),
             },
             terminal_size.height,
         );
@@ -101,14 +107,8 @@ impl App {
             }
             KeyInput::ListPage { direction, half } => {
                 let page = if self.list.focus() == Focus::Sidebar {
-                    let terminal =
-                        ratatui::layout::Rect::new(0, 0, terminal_size.width, terminal_size.height);
-                    crate::tui::ui::sidebar_layout_for(
-                        terminal,
-                        self.list.focus(),
-                        self.list.sidebar_visible(),
-                    )
-                    .map_or(1, |layout| usize::from(layout.content.height).max(1))
+                    self.sidebar_layout_for_mouse(terminal_size)
+                        .map_or(1, |layout| usize::from(layout.content.height).max(1))
                 } else {
                     let task_area = self.task_area_for_mouse(terminal_size);
                     crate::tui::ui::main_list_page_rows(&self.store, task_area)
@@ -116,6 +116,14 @@ impl App {
                 let distance = if half { page.div_ceil(2) } else { page };
                 self.move_selection_bounded(direction * distance as isize)
                     .await
+            }
+            KeyInput::AskNotificationPermission => {
+                self.trigger_reminder_hint_ask();
+                Ok(())
+            }
+            KeyInput::DismissReminderHint => {
+                self.dismiss_reminder_hint();
+                Ok(())
             }
             KeyInput::Overlay(key) => self.handle_overlay_key_at_size(key, terminal_size).await,
             KeyInput::Normal(code) => self.handle_normal_key(code).await,

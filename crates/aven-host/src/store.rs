@@ -35,7 +35,7 @@ use aven_core::db::Database;
 pub use crate::query::RecentActionItem;
 pub use attachments::AttachmentWorkerContext;
 pub use epics::{AddEpicChildContext, EpicChildTarget, EpicContext};
-pub use onboarding::OnboardingStatus;
+pub use onboarding::{OnboardingStatus, ReminderHintKind};
 pub use pickers::PickerItem;
 pub use pickers::{
     ADD_TASK_STATUS_AUTO_VALUE, CREATE_PROJECT_PICKER_VALUE_PREFIX,

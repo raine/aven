@@ -17,6 +17,7 @@ pub(super) use input::CARET_MARKER;
 mod overlays;
 mod recent_actions;
 mod recurrence;
+mod reminder_hint;
 mod scroll;
 mod shortcuts;
 mod sidebar;
@@ -30,8 +31,12 @@ mod triage;
 mod truncate;
 
 #[cfg(test)]
-pub(crate) use self::sidebar::sidebar_layout;
-pub(crate) use self::sidebar::{sidebar_click_at_for, sidebar_layout_for};
+pub(crate) use self::reminder_hint::REMINDER_HINT_HEADLINE;
+use self::reminder_hint::render_reminder_hint;
+pub(crate) use self::reminder_hint::{ReminderHintView, reminder_hint_height};
+pub(crate) use self::sidebar::{SidebarLayout, sidebar_click_in_layout, sidebar_layout_for_body};
+#[cfg(test)]
+pub(crate) use self::sidebar::{sidebar_click_at_for, sidebar_layout, sidebar_layout_for};
 
 use self::columns::{ColumnInteraction, render_columns};
 pub(crate) use self::columns::{column_lane_at_position, column_lane_body_at_position};
@@ -127,6 +132,7 @@ pub(crate) struct ViewState<'a> {
     pub(crate) footer_choice_mode: Option<FooterChoiceMode>,
     pub(crate) sidebar_visible: bool,
     pub(crate) update_badge: Option<crate::tui::app_update::UpdateBadgeView>,
+    pub(crate) reminder_hint: Option<ReminderHintView>,
     pub(crate) surface: ViewSurface,
     pub(crate) inline_images: Option<DetailInlineImageContext>,
     pub(crate) pending_attachments: Vec<crate::tui::attachment_controller::PendingAttachmentView>,
@@ -206,6 +212,18 @@ pub(crate) fn footer_area(terminal: Rect) -> Rect {
     }
 }
 
+pub(crate) fn main_body_area(terminal: Rect, bottom_banner_height: u16) -> Rect {
+    Rect {
+        x: terminal.x,
+        y: terminal.y.saturating_add(2),
+        width: terminal.width,
+        height: terminal
+            .height
+            .saturating_sub(4)
+            .saturating_sub(bottom_banner_height),
+    }
+}
+
 pub(crate) fn render(
     frame: &mut Frame,
     theme: &Theme,
@@ -276,9 +294,11 @@ fn render_surface(
 
     let inner = frame.area();
 
-    let [header, body, _] = Layout::vertical([
+    let banner_height = reminder_hint_height(view.reminder_hint.as_ref(), inner.width);
+    let [header, body, banner, _] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Fill(1),
+        Constraint::Length(banner_height),
         Constraint::Length(2),
     ])
     .areas(inner);
@@ -298,15 +318,13 @@ fn render_surface(
             body,
             inline_title_editor,
         );
-        if let Some(layout) =
-            crate::tui::ui::sidebar_layout_for(inner, view.focus, view.sidebar_visible)
+        if let Some(layout) = sidebar_layout_for_body(inner, body, view.focus, view.sidebar_visible)
             && layout.overlay
         {
             render_sidebar_overlay(frame, theme, store, list, view.focus, body);
         }
     } else {
-        if let Some(layout) =
-            crate::tui::ui::sidebar_layout_for(inner, view.focus, view.sidebar_visible)
+        if let Some(layout) = sidebar_layout_for_body(inner, body, view.focus, view.sidebar_visible)
         {
             let main = ratatui::layout::Rect {
                 x: layout.sidebar.x.saturating_add(layout.sidebar.width),
@@ -346,6 +364,10 @@ fn render_surface(
             );
         }
     }
+    if let Some(hint) = view.reminder_hint.as_ref() {
+        render_reminder_hint(frame, theme, hint, banner);
+    }
+
     let footer_mode = match view.footer_mode(footer.width) {
         FooterMode::List if store.view_state.is_columns() => FooterMode::Columns,
         FooterMode::Detail | FooterMode::DetailNested
@@ -454,7 +476,7 @@ fn render_surface(
         render_prefix_hints(frame, theme, view);
     }
     if let Some(toast) = &view.notification {
-        render_toast(frame, theme, toast);
+        render_toast(frame, theme, toast, banner_height);
     }
 }
 
@@ -533,7 +555,7 @@ fn render_add_task_surface(frame: &mut Frame, theme: &Theme, view: &ViewState) {
         render_prefix_hints(frame, theme, view);
     }
     if let Some(toast) = &view.notification {
-        render_toast(frame, theme, toast);
+        render_toast(frame, theme, toast, 0);
     }
 }
 

@@ -55,7 +55,12 @@ fn toast_message_spans(theme: &Theme, message: &str, fill: Color) -> Vec<Span<'s
     spans
 }
 
-pub(super) fn render_toast(frame: &mut Frame, theme: &Theme, toast: &Toast) {
+pub(super) fn render_toast(
+    frame: &mut Frame,
+    theme: &Theme,
+    toast: &Toast,
+    bottom_banner_height: u16,
+) {
     let tone = toast_tone(theme, toast.severity);
     let fill = theme.bg_panel;
     let mut spans = vec![
@@ -78,10 +83,11 @@ pub(super) fn render_toast(frame: &mut Frame, theme: &Theme, toast: &Toast) {
     let width = toast_width(&content, frame.area().width);
     let height = 1.min(frame.area().height);
     let x = frame.area().right().saturating_sub(width.saturating_add(3));
-    let y = frame
-        .area()
-        .bottom()
-        .saturating_sub(height.saturating_add(3));
+    let y = frame.area().bottom().saturating_sub(
+        height
+            .saturating_add(3)
+            .saturating_add(bottom_banner_height),
+    );
     let area = Rect {
         x,
         y,
@@ -126,7 +132,7 @@ mod tests {
         ] {
             let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
             terminal
-                .draw(|frame| render_toast(frame, &theme, &Toast::new(message, severity)))
+                .draw(|frame| render_toast(frame, &theme, &Toast::new(message, severity), 0))
                 .unwrap();
             assert!(buffer_text(terminal.backend()).contains(&format!("{icon} {message}")));
             let buffer = terminal.backend().buffer();
@@ -155,6 +161,7 @@ mod tests {
                     frame,
                     &Theme::dark(),
                     &Toast::new("⠋ adding task with LLM", ToastSeverity::Info).without_icon(),
+                    0,
                 )
             })
             .unwrap();

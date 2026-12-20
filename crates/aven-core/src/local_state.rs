@@ -471,6 +471,61 @@ fn marker_version(value: Option<&str>) -> Option<u32> {
     value?.trim().parse().ok()
 }
 
+/// Database-local reminder permission hint states shown once per database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReminderHintKind {
+    NotAsked,
+    Denied,
+}
+
+impl ReminderHintKind {
+    pub const ALL: [Self; 2] = [Self::NotAsked, Self::Denied];
+
+    fn meta_key(self) -> &'static str {
+        match self {
+            Self::NotAsked => "tui_reminder_hint_not_asked",
+            Self::Denied => "tui_reminder_hint_denied",
+        }
+    }
+}
+
+impl Database {
+    pub async fn acknowledged_reminder_hints(&self) -> Result<BTreeSet<ReminderHintKind>> {
+        let mut conn = self.acquire_reader().await?;
+        let mut acknowledged = BTreeSet::new();
+        for kind in ReminderHintKind::ALL {
+            if get_meta(&mut conn, kind.meta_key())
+                .await?
+                .as_deref()
+                .map(str::trim)
+                == Some("true")
+            {
+                acknowledged.insert(kind);
+            }
+        }
+        Ok(acknowledged)
+    }
+
+    /// Atomically marks `kind` as shown for this database if not already
+    /// marked, returning whether this caller claimed the one-time display.
+    pub async fn claim_reminder_hint(&self, kind: ReminderHintKind) -> Result<bool> {
+        let mut conn = self.acquire_writer().await?;
+        let mut tx = begin_immediate(&mut conn).await?;
+        let already_claimed = get_meta(&mut tx, kind.meta_key())
+            .await?
+            .as_deref()
+            .map(str::trim)
+            == Some("true");
+        if already_claimed {
+            tx.commit().await?;
+            return Ok(false);
+        }
+        set_meta(&mut tx, kind.meta_key(), "true").await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+}
+
 /// Database-local sidebar preferences shared across workspaces and projects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SidebarSection {
@@ -874,5 +929,75 @@ mod tests {
         assert_eq!(status.heartbeat_awake, None);
         assert_eq!(status.round_started, 3);
         assert_eq!(status.capabilities, ["sync"]);
+    }
+
+    #[tokio::test]
+    async fn reminder_hints_claim_once_per_state_locally_and_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hints.sqlite");
+        let db_a = Database::open(&path).await.unwrap();
+        let db_b = Database::open(&path).await.unwrap();
+
+        let changes_before: i64 = {
+            let mut conn = db_a.acquire_reader().await.unwrap();
+            sqlx::query_scalar("SELECT COUNT(*) FROM changes")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap()
+        };
+
+        // Invalid values are ignored rather than suppressing the hint.
+        {
+            let mut conn = db_a.acquire_writer().await.unwrap();
+            set_meta(&mut conn, ReminderHintKind::Denied.meta_key(), "invalid")
+                .await
+                .unwrap();
+        }
+        assert!(db_a.acknowledged_reminder_hints().await.unwrap().is_empty());
+
+        let (claimed_a, claimed_b) = tokio::join!(
+            db_a.claim_reminder_hint(ReminderHintKind::NotAsked),
+            db_b.claim_reminder_hint(ReminderHintKind::NotAsked),
+        );
+        assert_eq!(
+            usize::from(claimed_a.unwrap()) + usize::from(claimed_b.unwrap()),
+            1
+        );
+        assert!(
+            !db_a
+                .claim_reminder_hint(ReminderHintKind::NotAsked)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            db_a.acknowledged_reminder_hints().await.unwrap(),
+            BTreeSet::from([ReminderHintKind::NotAsked])
+        );
+
+        // Denied remains independently claimable once.
+        assert!(
+            db_b.claim_reminder_hint(ReminderHintKind::Denied)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !db_a
+                .claim_reminder_hint(ReminderHintKind::Denied)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            db_a.acknowledged_reminder_hints().await.unwrap(),
+            BTreeSet::from([ReminderHintKind::NotAsked, ReminderHintKind::Denied])
+        );
+
+        let changes_after: i64 = {
+            let mut conn = db_a.acquire_reader().await.unwrap();
+            sqlx::query_scalar("SELECT COUNT(*) FROM changes")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap()
+        };
+        assert_eq!(changes_before, changes_after);
     }
 }

@@ -110,7 +110,7 @@ impl Notification {
     }
 }
 
-fn loading_frame(started_at: Instant) -> &'static str {
+pub(super) fn loading_frame(started_at: Instant) -> &'static str {
     let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     let elapsed = started_at.elapsed().as_millis() as usize;
     frames[(elapsed / 120) % frames.len()]
@@ -245,6 +245,7 @@ pub(crate) struct App {
     pub(super) needs_terminal_clear: bool,
     pub(super) search: crate::tui::app_search::SearchController,
     pub(super) update: crate::tui::app_update::UpdateController,
+    pub(super) reminder_hint: crate::tui::app_reminder_hint::ReminderHintController,
     pub(super) sync: SyncController,
     pub(super) invite: crate::tui::app_pairing::InviteController,
     pub(super) sync_ops: crate::tui::sync_operations::SyncOperations,
@@ -335,6 +336,7 @@ impl App {
             needs_terminal_clear: false,
             search: crate::tui::app_search::SearchController::new(),
             update: crate::tui::app_update::UpdateController::new(config.update.automatic_checks),
+            reminder_hint: crate::tui::app_reminder_hint::ReminderHintController::new(),
             sync: SyncController::new(),
             invite: crate::tui::app_pairing::InviteController::new(),
             sync_ops: crate::tui::sync_operations::SyncOperations::new(),

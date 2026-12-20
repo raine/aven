@@ -298,12 +298,13 @@ impl App {
             };
         }
 
+        let sidebar_layout = self.sidebar_layout_for_mouse(terminal_size);
         let outside_sidebar = !self.sidebar_contains_mouse(terminal_size, mouse.column, mouse.row);
         let pointer = route_task_surface(
             TaskSurfaceView {
                 store: &self.store,
                 list: &self.list,
-                terminal_area: Rect::new(0, 0, terminal_size.width, terminal_size.height),
+                sidebar_layout,
                 task_area: self.task_area_for_mouse(terminal_size),
                 outside_sidebar,
             },
@@ -402,9 +403,15 @@ impl App {
         Ok(())
     }
 
+    fn main_body_for_mouse(&self, terminal_size: Size) -> (Rect, Rect) {
+        let terminal = Rect::new(0, 0, terminal_size.width, terminal_size.height);
+        let body =
+            crate::tui::ui::main_body_area(terminal, self.reminder_hint_height_at(terminal_size));
+        (terminal, body)
+    }
+
     pub(super) fn task_area_for_mouse(&self, terminal_size: Size) -> Rect {
-        let body_height = terminal_size.height.saturating_sub(4);
-        let body = Rect::new(0, 2, terminal_size.width, body_height);
+        let (_, body) = self.main_body_for_mouse(terminal_size);
         if !self.list.sidebar_visible() || body.width < 100 {
             body
         } else {
@@ -416,6 +423,19 @@ impl App {
                 body.height,
             )
         }
+    }
+
+    pub(super) fn sidebar_layout_for_mouse(
+        &self,
+        terminal_size: Size,
+    ) -> Option<crate::tui::ui::SidebarLayout> {
+        let (terminal, body) = self.main_body_for_mouse(terminal_size);
+        crate::tui::ui::sidebar_layout_for_body(
+            terminal,
+            body,
+            self.list.focus(),
+            self.list.sidebar_visible(),
+        )
     }
 
     pub(super) async fn handle_task_status_right_click(
@@ -463,8 +483,7 @@ impl App {
         column: u16,
         row: u16,
     ) -> bool {
-        let terminal = Rect::new(0, 0, terminal_size.width, terminal_size.height);
-        crate::tui::ui::sidebar_layout_for(terminal, self.list.focus(), self.list.sidebar_visible())
+        self.sidebar_layout_for_mouse(terminal_size)
             .is_some_and(|layout| {
                 column >= layout.sidebar.x
                     && column < layout.sidebar.x.saturating_add(layout.sidebar.width)

@@ -51,21 +51,29 @@ pub(crate) fn sidebar_layout(terminal: Rect, focus: Focus) -> Option<SidebarLayo
     sidebar_layout_for(terminal, focus, true)
 }
 
+#[cfg(test)]
 pub(crate) fn sidebar_layout_for(
     terminal: Rect,
+    focus: Focus,
+    sidebar_visible: bool,
+) -> Option<SidebarLayout> {
+    sidebar_layout_for_body(
+        terminal,
+        crate::tui::ui::main_body_area(terminal, 0),
+        focus,
+        sidebar_visible,
+    )
+}
+
+pub(crate) fn sidebar_layout_for_body(
+    terminal: Rect,
+    body: Rect,
     focus: Focus,
     sidebar_visible: bool,
 ) -> Option<SidebarLayout> {
     if !sidebar_visible || terminal.width < 70 || terminal.height < 18 {
         return None;
     }
-
-    let body = Rect {
-        x: terminal.x,
-        y: terminal.y + 2,
-        width: terminal.width,
-        height: terminal.height.saturating_sub(4),
-    };
 
     let overlay = body.width < 100;
     if overlay && focus != Focus::Sidebar {
@@ -117,6 +125,7 @@ pub(crate) fn sidebar_content_area(sidebar: Rect, overlay: bool) -> Rect {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn sidebar_click_at_for(
     entries: &[SidebarEntry],
     state: &ListState,
@@ -126,7 +135,18 @@ pub(crate) fn sidebar_click_at_for(
     column: u16,
     row: u16,
 ) -> Option<SidebarClick> {
-    let layout = sidebar_layout_for(terminal, focus, sidebar_visible)?;
+    let layout = sidebar_layout_for(terminal, focus, sidebar_visible);
+    sidebar_click_in_layout(entries, state, layout, column, row)
+}
+
+pub(crate) fn sidebar_click_in_layout(
+    entries: &[SidebarEntry],
+    state: &ListState,
+    layout: Option<SidebarLayout>,
+    column: u16,
+    row: u16,
+) -> Option<SidebarClick> {
+    let layout = layout?;
     if column < layout.content.x
         || column >= layout.content.x.saturating_add(layout.content.width)
         || row < layout.content.y

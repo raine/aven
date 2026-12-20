@@ -18,6 +18,8 @@ pub(crate) enum KeyInput {
     ToggleHelp,
     ScrollPrefix(isize),
     ListPage { direction: isize, half: bool },
+    AskNotificationPermission,
+    DismissReminderHint,
     Overlay(KeyEvent),
     Normal(KeyCode),
     Ignore,
@@ -32,6 +34,8 @@ pub(crate) struct KeyRouteState {
     pub(crate) detail_overlay: bool,
     pub(crate) add_task_image_target: bool,
     pub(crate) list_navigation: bool,
+    pub(crate) reminder_hint_visible: bool,
+    pub(crate) reminder_hint_can_ask: bool,
 }
 
 pub(crate) fn route_key(key: KeyEvent, state: KeyRouteState, terminal_height: u16) -> KeyInput {
@@ -71,6 +75,19 @@ pub(crate) fn route_key(key: KeyEvent, state: KeyRouteState, terminal_height: u1
     }
     if let Some(delta) = prefix_scroll_delta(key, terminal_height, state.prefix_hints) {
         return KeyInput::ScrollPrefix(delta);
+    }
+    if state.reminder_hint_can_ask
+        && key.code == KeyCode::Char('n')
+        && key.modifiers == KeyModifiers::CONTROL
+    {
+        return KeyInput::AskNotificationPermission;
+    }
+    if state.reminder_hint_visible
+        && !state.shortcut_pending
+        && key.code == KeyCode::Esc
+        && key.modifiers.is_empty()
+    {
+        return KeyInput::DismissReminderHint;
     }
     if state.list_navigation {
         let page = match (key.code, key.modifiers) {
@@ -320,5 +337,44 @@ mod tests {
             24,
         );
         assert_eq!(input, KeyInput::PasteImage(ImagePasteTarget::AddTask));
+    }
+
+    #[test]
+    fn reminder_hint_routes_ctrl_n_and_esc_only_when_eligible() {
+        let ctrl_n = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL);
+        let esc = key(KeyCode::Esc);
+
+        let can_ask = KeyRouteState {
+            reminder_hint_visible: true,
+            reminder_hint_can_ask: true,
+            ..KeyRouteState::default()
+        };
+        assert_eq!(
+            route_key(ctrl_n, can_ask, 24),
+            KeyInput::AskNotificationPermission
+        );
+        assert_eq!(route_key(esc, can_ask, 24), KeyInput::DismissReminderHint);
+
+        let denied = KeyRouteState {
+            reminder_hint_visible: true,
+            reminder_hint_can_ask: false,
+            ..KeyRouteState::default()
+        };
+        assert_eq!(route_key(ctrl_n, denied, 24), KeyInput::Ignore);
+        assert_eq!(route_key(esc, denied, 24), KeyInput::DismissReminderHint);
+
+        // Overlays and pending shortcuts keep priority over the banner.
+        let overlay = KeyRouteState {
+            overlay_captures: true,
+            ..can_ask
+        };
+        assert_eq!(route_key(ctrl_n, overlay, 24), KeyInput::Overlay(ctrl_n));
+        assert_eq!(route_key(esc, overlay, 24), KeyInput::Overlay(esc));
+
+        let pending = KeyRouteState {
+            shortcut_pending: true,
+            ..can_ask
+        };
+        assert_eq!(route_key(esc, pending, 24), KeyInput::CancelShortcut);
     }
 }

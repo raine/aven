@@ -28,7 +28,7 @@ aven config set reminders.enabled true
 aven daemon install
 ```
 
-On macOS, if Aven hasn't asked to send notifications yet, these commands ask and wait for your answer: choose **Allow** in the notification that appears. Turning on automatic sync in the TUI asks too when reminders are on. `aven daemon status` and `aven doctor` say whether notifications are allowed, denied, or not asked yet, and what to do.
+On macOS, if Aven hasn't asked to send notifications yet, these commands ask and wait for your answer: choose **Allow** in the notification that appears. Turning on automatic sync in the TUI asks too when reminders are on, and if reminders are on while notifications are still not asked or denied, the TUI shows a one-time hint to ask (`Ctrl+N`) or enable them in System Settings. `aven daemon status` and `aven doctor` say whether notifications are allowed, denied, or not asked yet, and what to do.
 
 Aven sends two kinds of reminder:
 
