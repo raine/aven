@@ -784,3 +784,19 @@ async fn overdue_lists_what_the_due_digest_counts_only_when_it_opened_it() {
     assert!(!store.view_state.filter_modifiers.due_today);
     assert_eq!(titles(&store), ["past"]);
 }
+
+#[tokio::test]
+async fn visiting_upcoming_and_overdue_preserves_descending_direction() {
+    let mut store = test_store().await;
+    store.set_order(TaskOrder::Created).await.unwrap();
+    assert_eq!(store.view_state.direction, SortDirection::Desc);
+
+    for query in [TaskQuery::Upcoming, TaskQuery::Overdue] {
+        store.show_view(query).await.unwrap();
+        assert_eq!(store.view_state.sort_direction(), SortDirection::Asc);
+        assert_eq!(store.view_state.direction, SortDirection::Desc);
+    }
+
+    store.show_view(TaskQuery::Open).await.unwrap();
+    assert_eq!(store.view_state.sort_direction(), SortDirection::Desc);
+}

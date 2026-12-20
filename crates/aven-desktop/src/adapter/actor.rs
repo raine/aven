@@ -199,7 +199,10 @@ pub async fn open_store(path: &Path, config: &AppConfig) -> Result<TuiStore> {
 }
 
 fn initial_view(saved: Option<&SavedView>) -> TaskViewState {
-    let mut state = TaskViewState::default();
+    let mut state = TaskViewState {
+        direction: SortDirection::Desc,
+        ..TaskViewState::default()
+    };
     if let Some(saved) = saved {
         if let Some((query, ..)) = crate::actions::VIEWS
             .iter()
@@ -3556,6 +3559,10 @@ mod tests {
         assert_eq!(row.byline, expected.byline);
         assert_eq!(row.byline.created_ago, "10d ago");
         assert_eq!(row.byline.updated_ago.as_deref(), Some("3h ago"));
+        assert_eq!(row.created.as_ref().map(|d| d.label.as_str()), Some("10d"));
+        assert_eq!(row.created.as_ref().map(|d| d.fresh), Some(false));
+        assert_eq!(row.updated.as_ref().map(|d| d.label.as_str()), Some("3h"));
+        assert_eq!(row.updated.as_ref().map(|d| d.fresh), Some(true));
         assert_eq!(row.byline.source.as_deref(), Some("CLI"));
         assert_eq!(row.activity, expected.activity);
         assert_eq!(
@@ -4798,7 +4805,19 @@ mod tests {
         let bodies_seen = bodies(&mut replies);
         let list = lists(&bodies_seen)[0];
         assert_eq!(list.view.query, TaskQuery::Open);
+        assert_eq!(list.view.group, GroupBy::None);
+        assert_eq!(list.view.order, ViewOrder::Created);
+        assert!(list.view.descending);
         assert_eq!(list.ordered().count(), 2);
+        assert_eq!(list.groups.len(), 1);
+        assert_eq!(list.groups[0].name, "");
+
+        run(&mut actor, Command::SetGroup(GroupBy::Status)).await;
+        let bodies_seen = bodies(&mut replies);
+        let list = lists(&bodies_seen).pop().unwrap();
+        assert_eq!(list.view.group, GroupBy::Status);
+        assert_eq!(list.view.order, ViewOrder::Created);
+        assert!(list.view.descending);
         assert_eq!(list.groups[0].name, "Todo");
 
         run(&mut actor, Command::FilterLabel(Some("bug".to_string()))).await;
@@ -4819,14 +4838,76 @@ mod tests {
         assert_eq!(names, ["High", "None"]);
 
         run(&mut actor, Command::SetOrder(ViewOrder::Title)).await;
+        let bodies_seen = bodies(&mut replies);
+        let list = lists(&bodies_seen).pop().unwrap();
+        assert_eq!(list.view.order, ViewOrder::Title);
+        assert_eq!(list.view.group, GroupBy::Priority);
+
         run(&mut actor, Command::SetGroup(GroupBy::None)).await;
         let bodies_seen = bodies(&mut replies);
         let list = lists(&bodies_seen).pop().unwrap();
+        assert_eq!(list.view.order, ViewOrder::Title);
         let titles: Vec<_> = list
             .ordered()
             .map(|row| list.tasks[row].title.as_str())
             .collect();
         assert_eq!(titles, ["Labelled", "Stored"]);
+    }
+
+    #[tokio::test]
+    async fn open_starts_flat_and_newest_first_across_statuses() {
+        let (_directory, mut actor, mut replies) = actor("Older active").await;
+        let older_id = task_id(&actor, "Older active");
+        let older_index = actor
+            .store
+            .tasks
+            .iter()
+            .position(|item| item.task.id == older_id);
+        actor
+            .store
+            .update_status(older_index, "active")
+            .await
+            .unwrap();
+        let (_, selected) = actor
+            .store
+            .create_task(
+                TaskDraft {
+                    status: Some("inbox".to_string()),
+                    ..draft("Newer inbox")
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let newer_id = actor.store.tasks[selected.unwrap()].task.id.clone();
+        let mut conn = aven_core::test_support::acquire(&actor.store.database())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE tasks SET created_at = '2026-12-01T09:00:00Z' WHERE id = ?")
+            .bind(&older_id)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE tasks SET created_at = '2026-12-02T09:00:00Z' WHERE id = ?")
+            .bind(&newer_id)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        drop(conn);
+
+        run(&mut actor, Command::ShowView(TaskQuery::Open)).await;
+        let seen = bodies(&mut replies);
+        let list = lists(&seen).pop().unwrap();
+        assert_eq!(list.view.group, GroupBy::None);
+        assert_eq!(list.view.order, ViewOrder::Created);
+        assert!(list.view.descending);
+        assert_eq!(list.groups.len(), 1);
+        assert_eq!(list.groups[0].name, "");
+        let titles: Vec<_> = list
+            .ordered()
+            .map(|row| list.tasks[row].title.as_str())
+            .collect();
+        assert_eq!(titles, ["Newer inbox", "Older active"]);
     }
 
     #[tokio::test]
@@ -4963,12 +5044,15 @@ mod tests {
         let key = other.unwrap().key.clone();
         let filter = Command::FilterPriority(Some(TaskPriority::High));
         run(&mut actor, filter).await;
+        run(&mut actor, Command::SetGroup(GroupBy::Status)).await;
         run(&mut actor, Command::SwitchWorkspace(key)).await;
         let seen = bodies(&mut replies);
         let list = lists(&seen).pop().unwrap();
         assert_eq!(list.workspace, "Other");
         assert!(list.tasks.is_empty());
         assert_eq!(list.view.priority, None);
+        assert_eq!(list.view.group, GroupBy::None);
+        assert!(list.view.descending);
     }
 
     #[tokio::test]

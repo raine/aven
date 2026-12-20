@@ -61,12 +61,41 @@ pub fn order_label(view: &ViewInfo) -> String {
     let arrow = if view.descending { "↓" } else { "↑" };
     format!("{name} {arrow}")
 }
-const GROUPS: [(GroupBy, &str); 4] = [
-    (GroupBy::Status, "Status"),
-    (GroupBy::Project, "Project"),
-    (GroupBy::Priority, "Priority"),
-    (GroupBy::None, "No grouping"),
+const GROUPS: [(GroupBy, &str, char); 4] = [
+    (GroupBy::Status, "Status", 's'),
+    (GroupBy::Project, "Project", 'j'),
+    (GroupBy::Priority, "Priority", 'p'),
+    (GroupBy::None, "No grouping", 'n'),
 ];
+
+/// What the group button says about the list.
+pub fn group_label(view: &ViewInfo) -> String {
+    match view.group {
+        GroupBy::None => "Group".to_string(),
+        GroupBy::Status => "Group: Status".to_string(),
+        GroupBy::Project => "Group: Project".to_string(),
+        GroupBy::Priority => "Group: Priority".to_string(),
+    }
+}
+
+/// Why grouping cannot be changed for this view, when fixed or unavailable.
+pub fn group_unavailable(view: &ViewInfo) -> Option<String> {
+    if view.columns {
+        return Some("Columns already group by status".to_string());
+    }
+    if matches!(
+        view.query,
+        TaskQuery::Queue
+            | TaskQuery::Upcoming
+            | TaskQuery::Epics
+            | TaskQuery::Conflicts
+            | TaskQuery::Recurring
+            | TaskQuery::RecentActions
+    ) {
+        return Some(format!("{} has a fixed grouping", view_name(view.query)));
+    }
+    None
+}
 /// Lanes in the order `<` and `>` walk them.
 const LANES: [TaskStatus; 5] = [
     TaskStatus::Inbox,
@@ -1080,23 +1109,38 @@ impl Root {
         );
     }
 
-    pub(crate) fn pick_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.session.snapshot.view.group;
+    pub(crate) fn pick_group(
+        &mut self,
+        _: &PickGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = &self.session.snapshot.view;
+        if let Some(reason) = group_unavailable(view) {
+            self.session.show_toast(Toast::info(reason));
+            cx.notify();
+            return;
+        }
+        let current = view.group;
         let entries = GROUPS
             .iter()
-            .map(|(group, name)| {
+            .map(|(group, name, key)| {
                 let group = *group;
                 Entry::new(*name, move |root, _, _| {
                     root.session.write(Command::SetGroup(group));
                 })
-                .hint(if current == group { "Current" } else { "" })
+                .key(*key)
+                .checked(current == group)
             })
             .collect();
         self.open_menu(
             entries,
             "Group by",
             self.anchor("group"),
-            MenuOptions::default(),
+            MenuOptions {
+                choice: Some("Group by".to_string()),
+                ..MenuOptions::default()
+            },
             window,
             cx,
         );
@@ -1289,6 +1333,7 @@ impl Root {
             Entry::action("Review tasks", "", ReviewTasks),
             Entry::action("Mark all visible tasks", "t V", MarkVisible),
             Entry::action("Clear marks", "t C", ClearMarks),
+            Entry::action("Group tasks", "v g", PickGroup),
             Entry::head("Go to"),
         ]);
         for (query, name, _, key, _) in VIEWS {
@@ -1402,4 +1447,76 @@ fn delete_entry() -> Entry {
         .mark(Mark::Icon("icons/ic-trash.svg"))
         .sep()
         .danger()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_label_shows_active_grouping_only() {
+        for (group, expected) in [
+            (GroupBy::None, "Group"),
+            (GroupBy::Status, "Group: Status"),
+            (GroupBy::Project, "Group: Project"),
+            (GroupBy::Priority, "Group: Priority"),
+        ] {
+            let view = ViewInfo {
+                group,
+                ..ViewInfo::default()
+            };
+            assert_eq!(group_label(&view), expected);
+        }
+    }
+
+    #[test]
+    fn group_unavailable_matches_fixed_views_and_columns() {
+        for query in [
+            TaskQuery::Queue,
+            TaskQuery::Upcoming,
+            TaskQuery::Epics,
+            TaskQuery::Conflicts,
+            TaskQuery::Recurring,
+            TaskQuery::RecentActions,
+        ] {
+            let view = ViewInfo {
+                query,
+                ..ViewInfo::default()
+            };
+            assert_eq!(
+                group_unavailable(&view),
+                Some(format!("{} has a fixed grouping", view_name(query))),
+                "{query:?}"
+            );
+        }
+
+        let columns_view = ViewInfo {
+            query: TaskQuery::Open,
+            columns: true,
+            ..ViewInfo::default()
+        };
+        assert_eq!(
+            group_unavailable(&columns_view),
+            Some("Columns already group by status".to_string())
+        );
+
+        for query in [
+            TaskQuery::Open,
+            TaskQuery::Ready,
+            TaskQuery::Blocked,
+            TaskQuery::Overdue,
+            TaskQuery::Done,
+            TaskQuery::Search,
+            TaskQuery::Inbox,
+            TaskQuery::Active,
+            TaskQuery::Backlog,
+            TaskQuery::Todo,
+        ] {
+            let view = ViewInfo {
+                query,
+                ..ViewInfo::default()
+            };
+            assert_eq!(group_unavailable(&view), None, "{query:?}");
+        }
+    }
 }

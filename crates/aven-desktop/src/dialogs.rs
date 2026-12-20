@@ -130,6 +130,7 @@ const HELP: [(&str, &[(&str, &str)]); 6] = [
             ("Recurring state", "f r"),
             ("Clear", "f c"),
             ("Order", "o, then p d a c u j t, r reverses"),
+            ("Group", "v g, then s j p n"),
         ],
     ),
     (

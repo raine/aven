@@ -2402,7 +2402,6 @@ impl Root {
         } else {
             view_name(query)
         };
-        let fixed = matches!(query, TaskQuery::Queue | TaskQuery::Upcoming);
         let logged = query == TaskQuery::RecentActions;
         let settings = self.session.settings.is_some();
         let filterable = !settings && !logged && query != TaskQuery::Conflicts;
@@ -2413,12 +2412,8 @@ impl Root {
             && !matches!(query, TaskQuery::Upcoming | TaskQuery::Overdue)
             && !logged
             && !reviewing;
-        let groupable = !settings
-            && !fixed
-            && !logged
-            && !reviewing
-            && !columns
-            && !matches!(query, TaskQuery::Epics | TaskQuery::Conflicts);
+        let groupable =
+            !settings && !reviewing && crate::commands::group_unavailable(view).is_none();
         let dated = !settings
             && !logged
             && !reviewing
@@ -2502,10 +2497,13 @@ impl Root {
         .when(!expanded && groupable, |top| {
             top.child(
                 btn("group", "Group", t)
+                    .hint(Hint::new("Change grouping").keys("v g"))
                     .relative()
                     .child(anchor_probe("group", &self.anchors))
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_group(window, cx)))
-                    .child("Group"),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.pick_group(&PickGroup, window, cx);
+                    }))
+                    .child(crate::commands::group_label(view)),
             )
         })
         .when(!expanded && can_columns, |top| {
@@ -2938,10 +2936,10 @@ fn date_cell(id: (&'static str, usize), name: &str, date: RowDate, t: &Theme) ->
         .text_right()
         .whitespace_nowrap()
         .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
-        .text_color(t.faint)
+        .text_color(if date.fresh { t.muted } else { t.faint })
         .aria_label(full.clone())
         .hint(Hint::new(full))
-        .child(date.day)
+        .child(date.label)
 }
 
 fn mark_box(marked: bool, t: &Theme) -> Div {
@@ -3060,6 +3058,7 @@ impl Root {
                 .on_action(cx.listener(Self::cycle_deleted))
                 .on_action(cx.listener(Self::clear_filters))
                 .on_action(cx.listener(Self::pick_order))
+                .on_action(cx.listener(Self::pick_group))
                 .on_action(cx.listener(Self::show_view))
                 .on_action(cx.listener(Self::toggle_mark))
                 .on_action(cx.listener(Self::extend_marks_down))

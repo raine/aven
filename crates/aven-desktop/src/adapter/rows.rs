@@ -104,10 +104,27 @@ pub fn short_date(day: NaiveDate, today: NaiveDate) -> String {
     }
 }
 
-fn row_date(stamp: &str, today: NaiveDate) -> Option<RowDate> {
-    parse_local_timestamp(stamp).map(|at| RowDate {
-        day: short_date(at.date_naive(), today),
-        full: at.format("%b %-d, %Y, %H:%M").to_string(),
+/// Formats a task timestamp as a compact floored age under 14 days, then a short date.
+fn row_date(stamp: &str, now: DateTime<Local>) -> Option<RowDate> {
+    parse_local_timestamp(stamp).map(|at| {
+        let elapsed_seconds = (now - at).num_seconds().max(0);
+        let minutes = elapsed_seconds / 60;
+        let hours = minutes / 60;
+        let days = hours / 24;
+        let label = if minutes < 60 {
+            format!("{minutes}m")
+        } else if hours < 24 {
+            format!("{hours}h")
+        } else if days < 14 {
+            format!("{days}d")
+        } else {
+            short_date(at.date_naive(), now.date_naive())
+        };
+        RowDate {
+            label,
+            full: at.format("%b %-d, %Y, %H:%M").to_string(),
+            fresh: hours < 24,
+        }
     })
 }
 
@@ -191,8 +208,8 @@ fn task_row(item: &TaskListItem, now: DateTime<Local>) -> TaskRow {
         date_tone: date_tone(item, today),
         deleted: task.deleted,
         is_epic: task.is_epic,
-        created: row_date(&task.created_at, today),
-        updated: row_date(&task.updated_at, today),
+        created: row_date(&task.created_at, now),
+        updated: row_date(&task.updated_at, now),
         byline: byline(item, now),
         activity: activity(item, now),
     }
@@ -934,14 +951,46 @@ mod tests {
     }
 
     #[test]
-    fn row_dates_read_in_local_time() {
+    fn row_dates_show_compact_ages_then_short_dates() {
         use chrono::TimeZone as _;
-        let today = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
-        let at = Local.with_ymd_and_hms(2026, 11, 3, 9, 14, 0).unwrap();
-        let date = row_date(&at.to_rfc3339(), today).unwrap();
-        assert_eq!(date.day, "Nov 3");
-        assert_eq!(date.full, "Nov 3, 2026, 09:14");
-        assert_eq!(row_date("", today), None);
+        let now = Local.with_ymd_and_hms(2026, 12, 20, 9, 14, 0).unwrap();
+        for (seconds, expected_label, expected_fresh) in [
+            (-30, "0m", true),
+            (0, "0m", true),
+            (59, "0m", true),
+            (60, "1m", true),
+            (59 * 60 + 59, "59m", true),
+            (60 * 60, "1h", true),
+            (23 * 60 * 60 + 59 * 60 + 59, "23h", true),
+            (24 * 60 * 60, "1d", false),
+            (13 * 24 * 60 * 60 + 23 * 60 * 60, "13d", false),
+            (14 * 24 * 60 * 60, "Dec 6", false),
+        ] {
+            let at = now - chrono::TimeDelta::seconds(seconds);
+            let date = row_date(&at.to_rfc3339(), now).unwrap();
+            assert_eq!(date.label, expected_label, "seconds={seconds}");
+            assert_eq!(date.fresh, expected_fresh, "seconds={seconds}");
+            assert_eq!(date.full, at.format("%b %-d, %Y, %H:%M").to_string());
+        }
+        let utc_at = (now - chrono::TimeDelta::seconds(90)).to_utc();
+        let utc_stamp = utc_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let date = row_date(&utc_stamp, now).unwrap();
+        assert_eq!(date.label, "1m");
+        assert!(date.fresh);
+        assert_eq!(
+            date.full,
+            utc_at
+                .with_timezone(&Local)
+                .format("%b %-d, %Y, %H:%M")
+                .to_string()
+        );
+        let prior_year = Local.with_ymd_and_hms(2025, 12, 6, 9, 14, 0).unwrap();
+        let date = row_date(&prior_year.to_rfc3339(), now).unwrap();
+        assert_eq!(date.label, "Dec 6, 2025");
+        assert_eq!(date.full, "Dec 6, 2025, 09:14");
+        assert!(!date.fresh);
+        assert_eq!(row_date("", now), None);
+        assert_eq!(row_date("invalid", now), None);
     }
 
     #[test]

@@ -85,9 +85,6 @@ impl TuiStore {
         }
         // Only the due digest lists today's tasks in Overdue.
         view_state.filter_modifiers.due_today = false;
-        if matches!(query, TaskQuery::Upcoming | TaskQuery::Overdue) {
-            view_state.direction = SortDirection::Asc;
-        }
         if query == TaskQuery::Search
             && matches!(
                 view_state.projection_origin,

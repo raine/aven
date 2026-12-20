@@ -55,11 +55,13 @@ pub struct TaskRow {
     pub activity: Vec<(String, String)>,
 }
 
-/// A moment a row shows as a date, with its full time for a closer look.
+/// A moment a row shows as a compact age or short date, with its full time for a closer look.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowDate {
-    pub day: String,
+    pub label: String,
     pub full: String,
+    /// Elapsed time is under 24 hours.
+    pub fresh: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,10 +183,10 @@ pub struct NavEntry {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum GroupBy {
-    #[default]
     Status,
     Project,
     Priority,
+    #[default]
     None,
 }
 
