@@ -1,4 +1,4 @@
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 use std::fs;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 use std::io;
@@ -6,14 +6,14 @@ use std::io;
 use std::io::{IsTerminal, Write};
 #[cfg(all(target_os = "linux", not(test)))]
 use std::io::{Read, Seek};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
 use std::process::Command as ProcessCommand;
 #[cfg(any(target_os = "linux", test))]
 use std::process::Output;
 
 use anyhow::Result;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ClipboardImage {
     pub(crate) filename: String,
     pub(crate) bytes: Vec<u8>,
@@ -141,6 +141,20 @@ pub(super) fn clipboard_read_command(
                 format.mime.into(),
                 "-o".into(),
             ],
+        },
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn clipboard_text_command(backend: LinuxClipboardBackend) -> ClipboardCommand {
+    match backend {
+        LinuxClipboardBackend::Wayland => ClipboardCommand {
+            program: "wl-paste",
+            args: vec!["--type".into(), "text".into()],
+        },
+        LinuxClipboardBackend::X11 => ClipboardCommand {
+            program: "xclip",
+            args: vec!["-selection".into(), "clipboard".into(), "-o".into()],
         },
     }
 }
@@ -287,6 +301,20 @@ pub(super) fn read_linux_clipboard_image_with(
     anyhow::bail!("Linux clipboard image paste requires wl-paste or xclip")
 }
 
+/// A backend that fails counts as having no text: the image lookup that runs
+/// first already reports missing tools and broken commands.
+#[cfg(any(target_os = "linux", test))]
+fn read_linux_clipboard_text_with(
+    backends: [LinuxClipboardBackend; 2],
+    mut run: impl FnMut(&ClipboardCommand) -> io::Result<ClipboardCommandOutput>,
+) -> Option<String> {
+    backends.into_iter().find_map(|backend| {
+        let output = run(&clipboard_text_command(backend)).ok()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        (output.success && !text.trim().is_empty()).then(|| text.into_owned())
+    })
+}
+
 #[cfg(any(target_os = "linux", test))]
 pub(super) fn copy_linux_clipboard_with(
     backends: [LinuxClipboardBackend; 2],
@@ -340,7 +368,7 @@ fn run_clipboard_write_command(
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(not(test), target_os = "macos"))]
 pub(crate) fn read_clipboard_image() -> Result<Option<ClipboardImage>> {
     let temp = tempfile::Builder::new()
         .prefix("aven-clipboard-image-")
@@ -388,21 +416,36 @@ return "ok"
     }))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(not(test), target_os = "linux"))]
+fn run_clipboard_read_command(command: &ClipboardCommand) -> io::Result<ClipboardCommandOutput> {
+    ProcessCommand::new(command.program)
+        .args(&command.args)
+        .output()
+        .map(Into::into)
+}
+
+#[cfg(all(not(test), target_os = "linux"))]
 pub(crate) fn read_clipboard_image() -> Result<Option<ClipboardImage>> {
     let backends = linux_clipboard_backend_order(
         std::env::var_os("WAYLAND_DISPLAY").as_deref(),
         std::env::var_os("XDG_SESSION_TYPE").as_deref(),
     );
-    read_linux_clipboard_image_with(backends, |command| {
-        ProcessCommand::new(command.program)
-            .args(&command.args)
-            .output()
-            .map(Into::into)
-    })
+    read_linux_clipboard_image_with(backends, run_clipboard_read_command)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(not(test), target_os = "linux"))]
+pub(crate) fn read_clipboard_text() -> Result<Option<String>> {
+    let backends = linux_clipboard_backend_order(
+        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+        std::env::var_os("XDG_SESSION_TYPE").as_deref(),
+    );
+    Ok(read_linux_clipboard_text_with(
+        backends,
+        run_clipboard_read_command,
+    ))
+}
+
+#[cfg(all(not(test), not(any(target_os = "macos", target_os = "linux"))))]
 pub(crate) fn read_clipboard_image() -> Result<Option<ClipboardImage>> {
     Ok(None)
 }
@@ -529,12 +572,32 @@ thread_local! {
     static TEST_CLIPBOARD: std::cell::RefCell<Option<String>> = const {
         std::cell::RefCell::new(None)
     };
+    static TEST_CLIPBOARD_IMAGE: std::cell::RefCell<Option<ClipboardImage>> = const {
+        std::cell::RefCell::new(None)
+    };
 }
 
 #[cfg(test)]
 pub(crate) fn copy_to_clipboard(value: &str) -> Result<()> {
     TEST_CLIPBOARD.with(|clipboard| clipboard.replace(Some(value.to_string())));
+    TEST_CLIPBOARD_IMAGE.with(|clipboard| clipboard.replace(None));
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn copy_image_for_test(image: ClipboardImage) {
+    TEST_CLIPBOARD.with(|clipboard| clipboard.replace(None));
+    TEST_CLIPBOARD_IMAGE.with(|clipboard| clipboard.replace(Some(image)));
+}
+
+#[cfg(test)]
+pub(crate) fn read_clipboard_image() -> Result<Option<ClipboardImage>> {
+    Ok(TEST_CLIPBOARD_IMAGE.with(|clipboard| clipboard.borrow().clone()))
+}
+
+#[cfg(test)]
+pub(crate) fn read_clipboard_text() -> Result<Option<String>> {
+    Ok(clipboard_text_for_test())
 }
 
 #[cfg(test)]
@@ -820,6 +883,32 @@ mod tests {
             failed.to_string(),
             "xclip exited with exit status: 1: cannot open display"
         );
+    }
+
+    #[test]
+    fn reads_linux_clipboard_text_from_the_first_backend_that_has_some() {
+        let mut programs = Vec::new();
+        let text = read_linux_clipboard_text_with(
+            [LinuxClipboardBackend::Wayland, LinuxClipboardBackend::X11],
+            |command| {
+                programs.push(command.program);
+                match command.program {
+                    "wl-paste" => Err(io::Error::new(io::ErrorKind::NotFound, "missing")),
+                    _ => Ok(clipboard_test_output(true, b"/tmp/chart.png", b"")),
+                }
+            },
+        );
+        assert_eq!(text.as_deref(), Some("/tmp/chart.png"));
+        assert_eq!(programs, ["wl-paste", "xclip"]);
+
+        let none = read_linux_clipboard_text_with(
+            [LinuxClipboardBackend::Wayland, LinuxClipboardBackend::X11],
+            |command| match command.program {
+                "wl-paste" => Ok(clipboard_test_output(false, b"", b"Nothing is copied")),
+                _ => Ok(clipboard_test_output(true, b"\n", b"")),
+            },
+        );
+        assert_eq!(none, None);
     }
 
     #[test]

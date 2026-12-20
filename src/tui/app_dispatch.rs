@@ -20,12 +20,6 @@ impl App {
             self.handle_sync_dialog_paste(state, text);
             return Ok(());
         }
-        if self.paste_detail_image_from_text(text).await? {
-            return Ok(());
-        }
-        if self.paste_add_task_image_from_text(text)? {
-            return Ok(());
-        }
         if text.is_empty() && self.paste_image_from_empty_terminal_paste().await? {
             return Ok(());
         }

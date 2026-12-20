@@ -32,6 +32,23 @@ async fn paste_test_app() -> (tempfile::TempDir, SqlitePool, App) {
     (dir, pool, app)
 }
 
+async fn ctrl_v(app: &mut App) {
+    let key = KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL);
+    app.dispatch_key(key, (100, 30).into()).await.unwrap();
+}
+
+async fn ctrl_v_path(app: &mut App, path: &std::path::Path) {
+    crate::tui::platform::copy_to_clipboard(path.to_str().unwrap()).unwrap();
+    ctrl_v(app).await;
+}
+
+fn copy_image(bytes: Vec<u8>) {
+    crate::tui::platform::copy_image_for_test(crate::tui::platform::ClipboardImage {
+        filename: "pasted-image.png".to_string(),
+        bytes,
+    });
+}
+
 async fn stored_attachments(
     pool: &SqlitePool,
     app: &App,
@@ -103,6 +120,101 @@ fn crc32(bytes: &[u8]) -> u32 {
 }
 
 #[tokio::test]
+async fn terminal_paste_of_file_path_inserts_text() {
+    for (name, bytes) in [
+        ("photo.png", compressible_png_bytes()),
+        ("notes.txt", b"plain text".to_vec()),
+    ] {
+        let (dir, _pool, mut app) = paste_test_app().await;
+        create_and_select_task(&mut app, test_task_draft("paste target")).await;
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let path = path.to_str().unwrap();
+
+        app.handle_normal_key(KeyCode::Char('a')).await.unwrap();
+        app.handle_overlay_key(key(KeyCode::Tab)).await.unwrap();
+        app.dispatch_paste(path).await.unwrap();
+        let Some(OverlayState::AddTask(state)) = app.overlay.as_ref() else {
+            panic!("add task composer should remain open");
+        };
+        assert_eq!(state.description.buffer.lines.join("\n"), path);
+        assert!(app.authoring.add_task_attachments().is_empty());
+
+        app.begin_add_task_natural();
+        app.dispatch_paste(path).await.unwrap();
+        let Some(OverlayState::MultilineInput(state)) = app.overlay.as_ref() else {
+            panic!("natural-language add dialog should remain open");
+        };
+        assert_eq!(state.buffer.lines.join("\n"), path);
+        assert!(app.authoring.add_task_attachments().is_empty());
+
+        app.overlay = None;
+        app.show_detail(0);
+        app.dispatch_paste(path).await.unwrap();
+        assert!(app.attachment_controller.views().is_empty());
+        assert!(app.overlay.is_none());
+    }
+}
+
+#[tokio::test]
+async fn ctrl_v_on_non_image_path_attaches_nothing() {
+    for name in ["notes.txt", "notes.png"] {
+        let (dir, _pool, mut app) = paste_test_app().await;
+        create_and_select_task(&mut app, test_task_draft("paste target")).await;
+        let path = dir.path().join(name);
+        std::fs::write(&path, "plain text").unwrap();
+
+        app.handle_normal_key(KeyCode::Char('a')).await.unwrap();
+        ctrl_v_path(&mut app, &path).await;
+        let Some(OverlayState::AddTask(state)) = app.overlay.as_ref() else {
+            panic!("add task composer should remain open");
+        };
+        assert_eq!(state.title.as_str(), "");
+        assert_eq!(state.description.buffer.lines.join("\n"), "");
+        assert!(app.authoring.add_task_attachments().is_empty());
+        assert_eq!(
+            toast_message(&app).as_deref(),
+            Some("clipboard does not contain an image")
+        );
+
+        app.overlay = None;
+        app.notification = None;
+        app.show_detail(0);
+        ctrl_v_path(&mut app, &path).await;
+        assert!(app.attachment_controller.views().is_empty());
+        assert!(app.overlay.is_none());
+        assert_eq!(
+            toast_message(&app).as_deref(),
+            Some("clipboard does not contain an image")
+        );
+    }
+}
+
+#[tokio::test]
+async fn copied_image_attaches_on_ctrl_v_and_empty_terminal_paste() {
+    let (_dir, _pool, mut app) = paste_test_app().await;
+    create_and_select_task(&mut app, test_task_draft("paste target")).await;
+
+    app.handle_normal_key(KeyCode::Char('a')).await.unwrap();
+    copy_image(compressible_png_bytes());
+    ctrl_v(&mut app).await;
+    assert_eq!(app.authoring.add_task_attachments().len(), 1);
+    copy_image(jpeg_bytes());
+    app.dispatch_paste("").await.unwrap();
+    assert_eq!(app.authoring.add_task_attachments().len(), 2);
+
+    app.overlay = None;
+    app.show_detail(0);
+    ctrl_v(&mut app).await;
+    assert_eq!(app.attachment_controller.views().len(), 1);
+    copy_image(compressible_png_bytes());
+    app.dispatch_paste("").await.unwrap();
+    assert_eq!(app.attachment_controller.views().len(), 2);
+    finish_attachment_work(&mut app).await;
+    assert_eq!(app.store.tasks[0].attachments.len(), 2);
+}
+
+#[tokio::test]
 async fn detail_paste_image_path_attaches_to_selected_task() {
     let (dir, pool, mut app) = paste_test_app().await;
     let mut config = crate::config::AppConfig::default();
@@ -115,7 +227,7 @@ async fn detail_paste_image_path_attaches_to_selected_task() {
     std::fs::write(&image, &original_bytes).unwrap();
     app.show_detail(0);
 
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &image).await;
     let pending = app.attachment_controller.views();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].task_id, task_id);
@@ -131,7 +243,7 @@ async fn detail_paste_image_path_attaches_to_selected_task() {
     assert_eq!(attachment_count, 0);
     drop(conn);
     finish_attachment_work(&mut app).await;
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &image).await;
     finish_attachment_work(&mut app).await;
 
     assert_eq!(
@@ -166,7 +278,7 @@ async fn focused_attachment_reports_task_commands_as_unavailable() {
     let image = dir.path().join("photo.png");
     std::fs::write(&image, compressible_png_bytes()).unwrap();
     app.show_detail(0);
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &image).await;
     finish_attachment_work(&mut app).await;
     let attachment_id = app.store.tasks[0].attachments[0].attachment_id.clone();
     if app.detail.is_inactive() {
@@ -201,7 +313,7 @@ async fn focused_detail_image_can_be_removed_after_confirmation() {
     let image = dir.path().join("photo.png");
     std::fs::write(&image, compressible_png_bytes()).unwrap();
     app.show_detail(7);
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &image).await;
     finish_attachment_work(&mut app).await;
     let attachment_id = app.store.tasks[0].attachments[0].attachment_id.clone();
     if app.detail.is_inactive() {
@@ -253,8 +365,8 @@ async fn removing_focused_attachment_selects_the_next_attachment() {
     std::fs::write(&first, compressible_png_bytes()).unwrap();
     std::fs::write(&second, jpeg_bytes()).unwrap();
     app.show_detail(7);
-    app.dispatch_paste(first.to_str().unwrap()).await.unwrap();
-    app.dispatch_paste(second.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &first).await;
+    ctrl_v_path(&mut app, &second).await;
     finish_attachment_work(&mut app).await;
     let first_id = app.store.tasks[0].attachments[0].attachment_id.clone();
     let second_id = app.store.tasks[0].attachments[1].attachment_id.clone();
@@ -295,7 +407,7 @@ async fn attachment_preview_remove_can_be_cancelled() {
     let image = dir.path().join("photo.png");
     std::fs::write(&image, compressible_png_bytes()).unwrap();
     app.show_detail(3);
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &image).await;
     finish_attachment_work(&mut app).await;
     let attachment_id = app.store.tasks[0].attachments[0].attachment_id.clone();
     if app.detail.is_inactive() {
@@ -335,7 +447,7 @@ async fn detail_paste_optimizes_asynchronously_when_enabled() {
     std::fs::write(&image, &bytes).unwrap();
     app.show_detail(0);
 
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &image).await;
     assert_eq!(app.attachment_controller.views().len(), 1);
     finish_attachment_work(&mut app).await;
 
@@ -346,13 +458,12 @@ async fn detail_paste_optimizes_asynchronously_when_enabled() {
 
 #[tokio::test]
 async fn detail_paste_failure_stays_visible_without_metadata() {
-    let (dir, pool, mut app) = paste_test_app().await;
+    let (_dir, pool, mut app) = paste_test_app().await;
     create_and_select_task(&mut app, test_task_draft("invalid image target")).await;
-    let image = dir.path().join("invalid.png");
-    std::fs::write(&image, b"not an image").unwrap();
+    copy_image(b"not an image".to_vec());
     app.show_detail(0);
 
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v(&mut app).await;
     finish_attachment_work(&mut app).await;
 
     let pending = app.attachment_controller.views();
@@ -385,7 +496,7 @@ async fn detail_paste_keeps_target_across_refresh_and_task_switch() {
     std::fs::write(&image, compressible_png_bytes()).unwrap();
     app.show_detail(0);
 
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &image).await;
     assert!(app.select_task_by_id(&second_id));
     app.refresh().await.unwrap();
     assert_eq!(app.attachment_controller.views()[0].task_id, first_id);
@@ -433,7 +544,7 @@ async fn background_database_failure_cleans_staged_content() {
     .unwrap();
     drop(conn);
 
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &image).await;
     finish_attachment_work(&mut app).await;
 
     assert_eq!(
@@ -468,8 +579,8 @@ async fn concurrent_pastes_keep_paste_order() {
     std::fs::write(&second, jpeg_bytes()).unwrap();
     app.show_detail(0);
 
-    app.dispatch_paste(first.to_str().unwrap()).await.unwrap();
-    app.dispatch_paste(second.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &first).await;
+    ctrl_v_path(&mut app, &second).await;
     finish_attachment_work(&mut app).await;
 
     let attachments = stored_attachments(&pool, &app, &task_id).await;
@@ -488,7 +599,7 @@ async fn attachment_shutdown_finishes_commit_and_clears_pending_state() {
     std::fs::write(&image, compressible_png_bytes()).unwrap();
     app.show_detail(0);
 
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &image).await;
     app.attachment_controller.shutdown().await;
 
     assert!(app.attachment_controller.views().is_empty());
@@ -511,8 +622,8 @@ async fn add_task_paste_image_path_attaches_to_created_task_once() {
     type_chars(&mut app, "Write docs").await;
     app.handle_overlay_key(key(KeyCode::Tab)).await.unwrap();
     type_chars(&mut app, "Include setup details").await;
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &image).await;
+    ctrl_v_path(&mut app, &image).await;
     assert!(matches!(
         &app.overlay,
         Some(OverlayState::AddTask(state))
@@ -556,10 +667,8 @@ async fn add_task_removing_draft_image_preserves_fields_without_database_or_sync
 
     app.handle_normal_key(KeyCode::Char('a')).await.unwrap();
     type_chars(&mut app, "Keep this title").await;
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
-    app.dispatch_paste(retained.to_str().unwrap())
-        .await
-        .unwrap();
+    ctrl_v_path(&mut app, &image).await;
+    ctrl_v_path(&mut app, &retained).await;
     app.handle_overlay_key(key(KeyCode::Up)).await.unwrap();
     app.handle_overlay_key(key(KeyCode::Left)).await.unwrap();
     app.handle_overlay_key(key(KeyCode::Char('D')))
@@ -612,7 +721,7 @@ async fn add_task_attachment_only_dismissal_confirms_and_discards_draft() {
     std::fs::write(&image, compressible_png_bytes()).unwrap();
 
     app.handle_normal_key(KeyCode::Char('a')).await.unwrap();
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &image).await;
     let Some(OverlayState::AddTask(state)) = app.overlay.as_ref() else {
         panic!("add task composer should remain open");
     };
@@ -647,7 +756,7 @@ async fn failed_attachment_task_submission_preserves_composer_for_retry() {
     type_chars(&mut app, "Retry attachment task").await;
     app.handle_overlay_key(key(KeyCode::Tab)).await.unwrap();
     type_chars(&mut app, "Keep every field").await;
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &image).await;
     let mut conn = pool.acquire().await.unwrap();
     sqlx::query(
         "CREATE TRIGGER fail_attachment_insert BEFORE INSERT ON task_attachments
@@ -722,7 +831,7 @@ async fn failed_epic_child_attachment_submission_retains_owned_origin_for_retry(
     app.begin_add_task_title();
     let image = dir.path().join("child-retry.png");
     std::fs::write(&image, compressible_png_bytes()).unwrap();
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &image).await;
     let mut conn = pool.acquire().await.unwrap();
     sqlx::query(
         "CREATE TRIGGER fail_child_attachment_insert BEFORE INSERT ON task_attachments
@@ -775,7 +884,7 @@ async fn rolled_back_attachment_task_is_retained_for_retry() {
 
     app.handle_normal_key(KeyCode::Char('a')).await.unwrap();
     type_chars(&mut app, "Committed attachment task").await;
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &image).await;
     let mut conn = pool.acquire().await.unwrap();
     sqlx::query(
         "CREATE TRIGGER fail_undo_insert BEFORE INSERT ON tui_undo_entries
@@ -811,7 +920,7 @@ async fn natural_add_paste_image_path_carries_attachment_into_created_task() {
 
     app.handle_normal_key(KeyCode::Char('a')).await.unwrap();
     app.begin_add_task_natural();
-    app.dispatch_paste(image.to_str().unwrap()).await.unwrap();
+    ctrl_v_path(&mut app, &image).await;
     type_chars(&mut app, "make a task from this").await;
     app.handle_overlay_key(ctrl_s()).await.unwrap();
     finish_task_intake_draft(&mut app).await;
