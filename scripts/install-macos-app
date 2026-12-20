@@ -6,16 +6,72 @@ set -euo pipefail
 # as the app's setup does: they share one database, so they must run the same
 # version.
 #
+# With --binary PATH, packages that prebuilt binary instead of building locally.
 # With DIR, only places the signed bundle in DIR.
 
-if [[ $# -gt 1 ]]; then
-  echo "usage: install-macos-app [DIR]" >&2
+usage() {
+  echo "usage: install-macos-app [--binary PATH] [DIR]" >&2
   exit 2
+}
+
+binary=""
+output_dir=""
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --binary)
+      [[ $# -ge 2 && -n $2 ]] || usage
+      binary=$2
+      shift 2
+      ;;
+    --binary=*)
+      binary=${1#--binary=}
+      [[ -n $binary ]] || usage
+      shift
+      ;;
+    -h|--help)
+      usage
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      usage
+      ;;
+    *)
+      if [[ -n $output_dir ]]; then
+        usage
+      fi
+      output_dir=$1
+      shift
+      ;;
+  esac
+done
+if [[ $# -gt 0 ]]; then
+  if [[ -n $output_dir || $# -gt 1 ]]; then
+    usage
+  fi
+  output_dir=$1
 fi
-output_dir=${1:-}
+
 if [[ $(uname -s) != Darwin ]]; then
   echo "Aven.app builds only on macOS" >&2
   exit 2
+fi
+
+if [[ -n $binary ]]; then
+  if [[ ! -f $binary || ! -x $binary ]]; then
+    echo "binary not found or not executable: $binary" >&2
+    exit 2
+  fi
+  binary="$(cd "$(dirname "$binary")" && pwd)/$(basename "$binary")"
+fi
+if [[ -n $output_dir ]]; then
+  if [[ ! -d $output_dir ]]; then
+    echo "output directory not found: $output_dir" >&2
+    exit 2
+  fi
+  output_dir="$(cd "$output_dir" && pwd)"
 fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -26,15 +82,18 @@ while IFS= read -r name; do
   unset "$name"
 done < <(compgen -e | grep '^AVEN_' || true)
 
-# Aven Desktop requires macOS 13.
-env SQLX_OFFLINE=true MACOSX_DEPLOYMENT_TARGET=13.0 \
-  cargo build --release --offline --locked --features desktop
+if [[ -z $binary ]]; then
+  # Aven Desktop requires macOS 13.
+  env SQLX_OFFLINE=true MACOSX_DEPLOYMENT_TARGET=13.0 \
+    cargo build --release --offline --locked --features desktop
+  binary=target/release/aven
+fi
 pkgid=$(cargo pkgid --offline)
 version=${pkgid##*[#@]}
 
 staging=$(mktemp -d "${TMPDIR:-/tmp}/aven-app.XXXXXX")
 trap 'rm -rf "$staging"' EXIT
-scripts/assemble-macos-app target/release/aven "$version" "$staging" desktop >/dev/null
+scripts/assemble-macos-app "$binary" "$version" "$staging" desktop >/dev/null
 app="$staging/Aven.app"
 
 # Keychain ACLs follow the designated requirement, so a Developer ID signature

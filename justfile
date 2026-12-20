@@ -307,7 +307,7 @@ install:
 install-app:
     scripts/install-macos-app
 
-# Install release binary globally from GitHub Actions
+# Build the desktop Aven.app on GitHub Actions and install it to /Applications
 install-ci:
     scripts/install-ci
 

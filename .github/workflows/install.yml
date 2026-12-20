@@ -46,6 +46,7 @@ jobs:
       - name: Build
         env:
           SQLX_OFFLINE: 'true'
+          MACOSX_DEPLOYMENT_TARGET: '13.0'
         run: cargo build --release --locked --target "$TARGET" --features desktop
       - name: Package
         env:
