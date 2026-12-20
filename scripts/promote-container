@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+tag="$1"
+revision="$2"
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+image=ghcr.io/raine/aven
+version="${tag#v}"
+inspect_digest() {
+  docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}'
+}
+
+digest=$(inspect_digest "$image:$version")
+[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+index="$image@$digest"
+manifest=$(docker buildx imagetools inspect --raw "$index")
+jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]' <<< "$manifest"
+for arch in amd64 arm64; do
+  # A local multi-platform tag can resolve to the host image during inspection.
+  child=$(jq -er --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' <<< "$manifest")
+  ref="$image@$child"
+  docker pull --platform "linux/$arch" "$ref"
+  labels=$(docker image inspect --format '{{json .Config.Labels}}' "$ref")
+  jq -e --arg rev "$revision" --arg version "$version" '
+    ."org.opencontainers.image.revision" == $rev and
+    ."org.opencontainers.image.version" == $version' <<< "$labels"
+  scripts/test-container-image "$ref" "linux/$arch"
+done
+
+# An older release rerun must not move latest backwards.
+latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+if [[ "$latest" == "$tag" ]]; then
+  [[ "$(inspect_digest "$image:$version")" == "$digest" ]]
+  docker buildx imagetools create -t "$image:latest" "$index"
+  [[ "$(inspect_digest "$image:latest")" == "$digest" ]]
+fi

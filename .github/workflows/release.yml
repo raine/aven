@@ -499,17 +499,7 @@ jobs:
           done
           docker buildx imagetools create -t "$image:$version" \
             "$image:$version-amd64" "$image:$version-arm64"
-          docker buildx imagetools inspect --raw "$image:$version" > manifest.json
-          jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]' manifest.json
-          for arch in amd64 arm64; do
-            docker pull --platform "linux/$arch" "$image:$version"
-            scripts/test-container-image "$image:$version" "linux/$arch"
-          done
-          # An older release rerun must not move latest backwards.
-          latest_release="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
-          if [[ "$latest_release" == "$VERSION" ]]; then
-            docker buildx imagetools create -t "$image:latest" "$image:$version"
-          fi
+          bash scripts/promote-container "$VERSION" "$GITHUB_SHA"
       - name: Log out of GHCR
         if: always()
         run: docker logout ghcr.io
