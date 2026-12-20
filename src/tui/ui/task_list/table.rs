@@ -140,7 +140,7 @@ pub(super) fn build_task_list_render_model(
     if row_areas.is_empty() {
         return TaskListRenderModel {
             layout: TableLayout::resolve(
-                &task_list_columns(source, area.width < 90),
+                &task_list_columns(source, area.width),
                 &source.table.columns,
                 table_content_width(area.width),
             ),
@@ -166,8 +166,7 @@ pub(super) fn build_task_list_render_model(
     );
     let visible_rows = projection.visible_rows();
     let visible_tasks = visible_task_items(source, &visible_rows);
-    let columns =
-        task_list_columns_for_tasks(source, area.width < 90, &visible_tasks, epic_selection);
+    let columns = task_list_columns_for_tasks(source, area.width, &visible_tasks, epic_selection);
 
     let now = now_seconds();
     let due_order = source.view_state.sort() == TaskSort::DueOn;

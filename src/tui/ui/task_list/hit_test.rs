@@ -192,12 +192,8 @@ pub(super) fn task_list_status_area(
             .selected_task
             .and_then(|index| source.tasks.get(index)),
     );
-    let columns = task_list_columns_for_tasks(
-        source,
-        table_area.width < 90,
-        &visible_tasks,
-        epic_selection,
-    );
+    let columns =
+        task_list_columns_for_tasks(source, table_area.width, &visible_tasks, epic_selection);
     let row_area = Rect::new(
         table_area.x,
         table_area.y.saturating_add(1).saturating_add(visual_row),

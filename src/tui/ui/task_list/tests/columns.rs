@@ -21,7 +21,9 @@ fn ref_header_aligns_with_task_refs() {
 fn reordered_columns_align_headers_content_and_status_hits() {
     for width in [64, 120] {
         let mut item = task_list_item("Short title");
-        item.labels = vec!["ios".to_string()];
+        item.labels = ["ios", "accessibility", "performance"]
+            .map(str::to_string)
+            .to_vec();
         item.has_notes = true;
         item.task.priority = TaskPriority::High;
         item.task.due_on = Some("2999-01-01".to_string());
@@ -58,7 +60,11 @@ fn reordered_columns_align_headers_content_and_status_hits() {
             for (column, header, content) in [
                 (TableColumn::Ref, "REF", "APP-"),
                 (TableColumn::Title, "TITLE", "Short title"),
-                (TableColumn::Labels, "LABELS", "ios"),
+                (
+                    TableColumn::Labels,
+                    "LABELS",
+                    "ios accessibility performance",
+                ),
                 (TableColumn::Metadata, "", "✎"),
                 (TableColumn::Project, "PROJECT", "app"),
                 (TableColumn::Status, "STATUS", "todo"),
@@ -299,7 +305,7 @@ fn hidden_ref_keeps_selection_and_marks_on_title() {
     list.view_state.query = TaskQuery::All;
     list.table.columns = vec![TableColumn::Title, TableColumn::Status];
     let area = Rect::new(0, 0, 80, 5);
-    let columns = task_list_columns(&list.source(), false);
+    let columns = task_list_columns(&list.source(), area.width);
     let layout = TableLayout::resolve(&columns, &list.table.columns, area.width);
     let cells = build_task_row_cells_for_columns(
         &list.tasks[0],
