@@ -1,6 +1,7 @@
 //! Writing a new task: a title whose tokens turn into chips, a description,
 //! and chips for every field. A draft survives closing until it is discarded.
 use std::cell::RefCell;
+use std::f32::consts::TAU;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,8 +12,8 @@ use aven_core::choices::TaskStatus;
 use aven_core::projects::normalize_key;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Context, Entity, ExternalPaths, FocusHandle,
-    KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, RenderImage, Subscription, Window, div,
-    ease_out_quint, img, prelude::*,
+    KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, RenderImage, Subscription,
+    Transformation, Window, div, ease_out_quint, img, prelude::*, radians, svg,
 };
 
 use crate::actions::*;
@@ -1817,15 +1818,36 @@ impl Composer {
             // While the agent reads there is nothing to press, only what
             // ⌘↩ does meanwhile.
             .when(composer.reading.is_some(), |row| {
+                let spinner = svg()
+                    .path("icons/toast-progress.svg")
+                    .size(px(13.))
+                    .text_color(t.accent);
+                let spinner = if self.source.reduced {
+                    spinner.into_any_element()
+                } else {
+                    spinner
+                        .with_animation(
+                            "c-reading-spin",
+                            Animation::new(Duration::from_millis(700)).repeat(),
+                            |glyph, delta| {
+                                glyph.with_transformation(Transformation::rotate(radians(
+                                    delta * TAU,
+                                )))
+                            },
+                        )
+                        .into_any_element()
+                };
                 row.child(
                     div()
                         .id("c-reading")
                         .flex_none()
                         .flex()
                         .items_center()
+                        .gap(px(6.))
                         .h(px(28.))
                         .px(px(10.))
                         .text_color(t.muted)
+                        .child(spinner)
                         .child("Drafting…"),
                 )
                 .child(
