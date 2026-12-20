@@ -31,6 +31,7 @@ actions!(
         HelpPageDown,
         HelpPageUp,
         MoveUp,
+        JumpToTop,
         Expand,
         Back,
         MarkDone,
@@ -237,6 +238,7 @@ pub const CHORDS: [(&str, &[(&str, &str)]); 6] = [
     (
         "g",
         &[
+            ("g", "Top"),
             ("a", "All projects"),
             ("p", "Project"),
             ("w", "Workspace"),
@@ -413,6 +415,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("t shift-v", MarkVisible, main),
         KeyBinding::new("t shift-c", ClearMarks, main),
         KeyBinding::new("t g", PublishGist, main),
+        KeyBinding::new("g g", JumpToTop, main),
         KeyBinding::new("g a", AllProjects, main),
         KeyBinding::new("g p", PickProject, main),
         KeyBinding::new("g w", PickWorkspace, main),
@@ -623,9 +626,25 @@ pub fn menus() -> Vec<Menu> {
     ]
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
+    use std::any::TypeId;
+
+    #[test]
+    fn gg_chord_binds_to_jump_to_top() {
+        let bindings = super::key_bindings();
+        assert!(bindings.iter().any(|binding| {
+            binding.action().type_id() == TypeId::of::<super::JumpToTop>()
+                && binding
+                    .keystrokes()
+                    .iter()
+                    .map(|key| key.inner().key.as_str())
+                    .eq(["g", "g"])
+        }));
+    }
+
     /// Super belongs to the desktop on Linux.
+    #[cfg(target_os = "linux")]
     #[test]
     fn linux_bindings_leave_super_to_the_desktop() {
         for binding in crate::input::key_bindings()

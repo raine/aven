@@ -1356,6 +1356,31 @@ impl Root {
         self.step(-1, window, cx);
     }
 
+    fn jump_to_top(&mut self, _: &JumpToTop, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_first_child(cx) {
+            return;
+        }
+        if self.session.snapshot.view.query == TaskQuery::Recurring {
+            if let Some(id) = self.session.first_series() {
+                if self.session.series.as_ref() != Some(&id) {
+                    self.session.select_series(id);
+                }
+                self.list_to_top();
+                cx.notify();
+            }
+        } else if self.session.snapshot.view.query == TaskQuery::RecentActions {
+            if let Some(key) = self.session.first_log() {
+                self.session.log = Some(key);
+                self.list_to_top();
+                cx.notify();
+            }
+        } else if let Some(id) = self.session.first_task() {
+            self.select(id, window, cx);
+            self.list_to_top();
+            cx.notify();
+        }
+    }
+
     pub(crate) fn toggle_theme(
         &mut self,
         _: &ToggleTheme,
@@ -3044,6 +3069,7 @@ impl Root {
         .when(on_list, |el| {
             el.on_action(cx.listener(Self::move_down))
                 .on_action(cx.listener(Self::move_up))
+                .on_action(cx.listener(Self::jump_to_top))
                 .on_action(cx.listener(Self::lane_back))
                 .on_action(cx.listener(Self::lane_on))
                 .on_action(cx.listener(Self::all_projects))

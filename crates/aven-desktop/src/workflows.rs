@@ -478,6 +478,19 @@ impl Root {
         true
     }
 
+    /// Jumps to the epic's first child while one has focus.
+    pub(crate) fn focus_first_child(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.session.child.is_none() {
+            return false;
+        }
+        self.session.child = self
+            .visible_children()
+            .first()
+            .map(|child| child.link.id.clone());
+        cx.notify();
+        true
+    }
+
     /// The epic's own cells in the Epics list.
     pub(crate) fn epic_cells(
         &self,

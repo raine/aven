@@ -686,6 +686,11 @@ impl Session {
         self.send(Command::LoadSeries(id));
     }
 
+    /// The first series in the Recurring view.
+    pub fn first_series(&self) -> Option<RecurrenceSeriesId> {
+        self.snapshot.series.first().map(|row| row.id.clone())
+    }
+
     /// The series `delta` rows from the selected one.
     pub fn neighbour_series(&self, delta: isize) -> Option<RecurrenceSeriesId> {
         let rows = &self.snapshot.series;
@@ -966,6 +971,11 @@ impl Session {
             }
             None => {}
         }
+    }
+
+    /// The first task in display order.
+    pub fn first_task(&self) -> Option<TaskId> {
+        first_row(&self.snapshot)
     }
 
     /// The task `delta` rows from the selection in display order.
@@ -1844,6 +1854,11 @@ impl Session {
             })
     }
 
+    /// The first ledger run in Recent actions.
+    pub fn first_log(&self) -> Option<String> {
+        self.log_runs().next().map(|run| run.key.clone())
+    }
+
     /// The ledger row `delta` rows from the selected one, or the first or last
     /// when none is selected.
     pub fn neighbour_log(&self, delta: isize) -> Option<String> {
@@ -2237,6 +2252,63 @@ mod tests {
                 ("Done", vec![1])
             ]
         );
+    }
+
+    #[test]
+    fn first_task_returns_the_top_row_in_display_order() {
+        let (requests, _received) = mpsc::unbounded_channel();
+        let mut session = Session::new(Snapshot::default(), requests);
+        assert_eq!(session.first_task(), None);
+
+        let row = |title: &str| TaskRow {
+            id: TaskId::new(),
+            reference: title.to_string(),
+            project: String::new(),
+            project_key: "AVN".to_string(),
+            title: title.to_string(),
+            status: TaskStatus::Todo,
+            priority: TaskPriority::None,
+            reason: None,
+            blocked: false,
+            recurring: false,
+            series: None,
+            progress: None,
+            labels: Vec::new(),
+            due: String::new(),
+            available: String::new(),
+            date_tone: crate::adapter::DateTone::Plain,
+            deleted: false,
+            is_epic: false,
+            epic: None,
+            created: None,
+            updated: None,
+            byline: crate::adapter::Byline {
+                created_ago: String::new(),
+                created_on: String::new(),
+                source: None,
+                updated_ago: None,
+            },
+            activity: Vec::new(),
+        };
+        let first_stored = row("Stored first");
+        let top_displayed = row("Displayed first");
+        let expected = top_displayed.id.clone();
+        session.snapshot.tasks = vec![first_stored, top_displayed];
+        session.snapshot.groups = vec![
+            Group {
+                name: "Focus".to_string(),
+                hint: String::new(),
+                rows: vec![1],
+                lane: None,
+            },
+            Group {
+                name: "Todo".to_string(),
+                hint: String::new(),
+                rows: vec![0],
+                lane: None,
+            },
+        ];
+        assert_eq!(session.first_task(), Some(expected));
     }
 
     #[test]

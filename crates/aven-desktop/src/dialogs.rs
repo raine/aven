@@ -51,6 +51,7 @@ const HELP: [(&str, &[(&str, &str)]); 6] = [
         "Move",
         &[
             ("Next, previous", "j / k"),
+            ("Top of list", "g g"),
             ("Expand task", "↩"),
             ("Previous, next", "[ / ]"),
             ("Close", "Esc"),
