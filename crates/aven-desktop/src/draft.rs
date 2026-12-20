@@ -86,7 +86,7 @@ pub enum Token {
 }
 
 /// The project `name` stands for: its key, name or ref prefix, in any case.
-fn project_named(name: &str, projects: &[NavEntry]) -> Option<String> {
+pub(crate) fn project_named(name: &str, projects: &[NavEntry]) -> Option<String> {
     let name = name.to_lowercase();
     let by = |field: fn(&NavEntry) -> &str| {
         projects
@@ -214,7 +214,7 @@ pub fn caret_word(text: &str, caret: usize) -> Option<CaretWord> {
 }
 
 /// The most labels or projects a word offers; typing more narrows them.
-const SUGGESTION_LIMIT: usize = 8;
+pub(crate) const SUGGESTION_LIMIT: usize = 8;
 
 /// One way to finish the word being typed.
 #[derive(Debug, Clone, PartialEq, Eq)]

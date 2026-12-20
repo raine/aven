@@ -88,6 +88,8 @@ actions!(
         CloseSuggestions,
         LaunchReview,
         LaunchOther,
+        NextWorkspace,
+        PreviousWorkspace,
         NextField,
         PreviousField,
         ToggleSearchScope,
@@ -462,6 +464,12 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", CloseSuggestions, suggesting),
         KeyBinding::new(secondary!("enter"), LaunchReview, Some("Launcher")),
         KeyBinding::new("alt-enter", LaunchOther, Some("Launcher")),
+        KeyBinding::new("tab", NextWorkspace, Some("Launcher && !Suggesting")),
+        KeyBinding::new(
+            "shift-tab",
+            PreviousWorkspace,
+            Some("Launcher && !Suggesting"),
+        ),
         KeyBinding::new("ctrl-s", ToggleSearchScope, Some("Search")),
         KeyBinding::new("shift-enter", FullResults, search),
         KeyBinding::new(

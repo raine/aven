@@ -23,7 +23,9 @@ use aven_host::task_intake::{
 use crate::adapter::{
     AgentSetup, NavEntry, NewTask, PendingImage, attachment_input, capitalised, intake_task,
 };
-use crate::draft::{CaretWord, Suggestion, Token, suggestions, title_tokens};
+use crate::draft::{
+    CaretWord, SUGGESTION_LIMIT, Suggestion, Token, project_named, suggestions, title_tokens,
+};
 
 /// A workspace as the launcher offers it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -54,6 +56,93 @@ impl Catalog {
     pub fn place(&self, key: &str) -> Option<&Place> {
         self.places.iter().find(|place| place.key == key)
     }
+}
+
+/// The workspace a capture targets after cross-workspace `@project` routing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPlace<'a> {
+    pub place: &'a Place,
+    /// `(workspace_key, project_key)` when a cross-workspace `@project` token
+    /// in the text routed the capture away from the selected workspace.
+    pub override_project: Option<(String, String)>,
+}
+
+/// Resolves `@name` against `selected` first, then the remaining workspaces in
+/// catalog order. Returns `(workspace_key, project_key)`.
+fn resolve_project_in_catalog<'a>(
+    name: &str,
+    catalog: &'a Catalog,
+    selected: &'a Place,
+) -> Option<(&'a Place, String)> {
+    if let Some(key) = project_named(name, &selected.projects) {
+        return Some((selected, key));
+    }
+    for other in &catalog.places {
+        if other.key == selected.key {
+            continue;
+        }
+        if let Some(key) = project_named(name, &other.projects) {
+            return Some((other, key));
+        }
+    }
+    None
+}
+
+/// Picks the effective workspace for `text`: the selected workspace unless the
+/// first recognized `@project` token names a project in another workspace
+/// (and isn't suppressed by `ignored_cross_project`).
+pub fn resolve_place<'a>(
+    text: &str,
+    catalog: &'a Catalog,
+    selected: &'a Place,
+    ignored_cross_project: Option<&(String, String)>,
+) -> ResolvedPlace<'a> {
+    for word in text.split_whitespace() {
+        let Some(name) = word.strip_prefix('@').filter(|name| !name.is_empty()) else {
+            continue;
+        };
+        if project_named(name, &selected.projects).is_some() {
+            return ResolvedPlace {
+                place: selected,
+                override_project: None,
+            };
+        }
+        for other in &catalog.places {
+            if other.key == selected.key {
+                continue;
+            }
+            if let Some(key) = project_named(name, &other.projects) {
+                if ignored_cross_project.is_some_and(|(ws, proj)| ws == &other.key && proj == &key)
+                {
+                    break;
+                }
+                return ResolvedPlace {
+                    place: other,
+                    override_project: Some((other.key.clone(), key)),
+                };
+            }
+        }
+    }
+    ResolvedPlace {
+        place: selected,
+        override_project: None,
+    }
+}
+
+/// Whether `text` still has an unescaped `@` word that resolves across
+/// `catalog` to `target` (`(workspace_key, project_key)`).
+pub fn has_cross_workspace_project(
+    text: &str,
+    catalog: &Catalog,
+    selected: &Place,
+    target: &(String, String),
+) -> bool {
+    text.split_whitespace().any(|word| {
+        word.strip_prefix('@')
+            .filter(|name| !name.is_empty())
+            .and_then(|name| resolve_project_in_catalog(name, catalog, selected))
+            .is_some_and(|(place, key)| place.key == target.0 && key == target.1)
+    })
 }
 
 /// Whether `token` names something `place` has. Unknown `#` words are text.
@@ -169,11 +258,87 @@ pub fn plain_task(text: &str, place: &Place, images: bool) -> Option<PlainTask> 
     })
 }
 
-/// What the word being typed could become, from what the workspace has.
-pub fn launcher_suggestions(word: &CaretWord, held: &[String], place: &Place) -> Vec<Suggestion> {
-    suggestions(word, held, &place.labels, &place.projects)
+/// What the word being typed could become: `#` labels and `!` priorities from
+/// `effective`, and `@` projects across all workspaces in `catalog` (selected
+/// workspace first, skipping shadowed cross-workspace keys).
+pub fn launcher_suggestions(
+    word: &CaretWord,
+    held: &[String],
+    catalog: &Catalog,
+    selected: &Place,
+    effective: &Place,
+) -> Vec<Suggestion> {
+    if !word.word.starts_with('@') {
+        return suggestions(word, held, &effective.labels, &effective.projects)
+            .into_iter()
+            .filter(|suggestion| known(&suggestion.token, effective))
+            .collect();
+    }
+    let query = word.word[1..].to_lowercase();
+    let matches_query = |project: &NavEntry| {
+        [&project.name, &project.key, &project.prefix]
+            .iter()
+            .any(|field| field.to_lowercase().starts_with(&query))
+    };
+    let mut found: Vec<(String, Suggestion)> = Vec::new();
+    for project in selected
+        .projects
+        .iter()
+        .filter(|project| matches_query(project))
+    {
+        if found.len() >= SUGGESTION_LIMIT {
+            break;
+        }
+        found.push((
+            selected.key.clone(),
+            Suggestion {
+                label: project.name.clone(),
+                hint: project.prefix.clone(),
+                token: Token::Project(project.key.clone()),
+            },
+        ));
+    }
+    if catalog.places.len() > 1 {
+        for other in &catalog.places {
+            if other.key == selected.key {
+                continue;
+            }
+            for project in other
+                .projects
+                .iter()
+                .filter(|project| matches_query(project))
+            {
+                if found.len() >= SUGGESTION_LIMIT {
+                    break;
+                }
+                let resolves_here = resolve_project_in_catalog(&project.key, catalog, selected)
+                    .is_some_and(|(place, key)| place.key == other.key && key == project.key);
+                if !resolves_here {
+                    continue;
+                }
+                found.push((
+                    other.key.clone(),
+                    Suggestion {
+                        label: project.name.clone(),
+                        hint: other.name.clone(),
+                        token: Token::Project(project.key.clone()),
+                    },
+                ));
+            }
+        }
+    }
+    if found.len() == 1 {
+        let (ws, suggestion) = &found[0];
+        if let Token::Project(key) = &suggestion.token
+            && resolve_project_in_catalog(&word.word[1..], catalog, selected)
+                .is_some_and(|(place, resolved)| place.key == *ws && resolved == *key)
+        {
+            found.clear();
+        }
+    }
+    found
         .into_iter()
-        .filter(|suggestion| known(&suggestion.token, place))
+        .map(|(_, suggestion)| suggestion)
         .collect()
 }
 
@@ -638,15 +803,58 @@ mod tests {
         assert_eq!(plain_task("  ", &place, false), None);
     }
 
+    fn multi_catalog() -> Catalog {
+        let project = |name: &str, key: &str, prefix: &str| NavEntry {
+            name: name.to_string(),
+            key: key.to_string(),
+            prefix: prefix.to_string(),
+            count: 0,
+        };
+        let personal = Place {
+            key: "default".to_string(),
+            name: "Personal".to_string(),
+            projects: vec![
+                project("Home", "home", "HOM"),
+                project("General", "general", "GEN"),
+            ],
+            labels: vec!["bug".to_string(), "errand".to_string()],
+        };
+        let work = Place {
+            key: "work".to_string(),
+            name: "Work".to_string(),
+            projects: vec![
+                project("Aven", "aven", "AVN"),
+                project("General", "general", "WGN"),
+            ],
+            labels: vec!["bug".to_string(), "ci".to_string()],
+        };
+        let side = Place {
+            key: "side".to_string(),
+            name: "Side".to_string(),
+            projects: vec![project("Blog", "blog", "BLG")],
+            labels: vec!["writing".to_string()],
+        };
+        Catalog {
+            active: "default".to_string(),
+            places: vec![personal, work, side],
+            agent: false,
+        }
+    }
+
     #[test]
     fn suggestions_never_offer_new_labels() {
         let place = place();
+        let catalog = Catalog {
+            active: place.key.clone(),
+            places: vec![place.clone()],
+            agent: false,
+        };
         let word = |word: &str| CaretWord {
             start: 0,
             word: word.to_string(),
         };
         let labels = |word: CaretWord| {
-            launcher_suggestions(&word, &[], &place)
+            launcher_suggestions(&word, &[], &catalog, &place, &place)
                 .into_iter()
                 .map(|suggestion| suggestion.label)
                 .collect::<Vec<_>>()
@@ -654,6 +862,154 @@ mod tests {
         assert_eq!(labels(word("#")), ["bug", "errand"]);
         assert!(labels(word("#zzz")).is_empty());
         assert_eq!(labels(word("@w")), ["Work"]);
+    }
+
+    #[test]
+    fn resolve_place_routes_cross_workspace_and_respects_precedence() {
+        let catalog = multi_catalog();
+        let personal = catalog.place("default").unwrap();
+        let work = catalog.place("work").unwrap();
+        let side = catalog.place("side").unwrap();
+
+        // Unique cross-workspace @project routes by key or prefix.
+        let resolved = resolve_place("Fix flake @aven #ci", &catalog, personal, None);
+        assert_eq!(resolved.place.key, "work");
+        assert_eq!(
+            resolved.override_project,
+            Some(("work".to_string(), "aven".to_string()))
+        );
+        let by_prefix = resolve_place("Fix flake @AVN", &catalog, personal, None);
+        assert_eq!(by_prefix.place.key, "work");
+        assert_eq!(
+            by_prefix.override_project,
+            Some(("work".to_string(), "aven".to_string()))
+        );
+
+        // Current workspace wins bare @project collisions.
+        let collision = resolve_place("Triage @general", &catalog, personal, None);
+        assert_eq!(collision.place.key, "default");
+        assert_eq!(collision.override_project, None);
+        let collision_from_work = resolve_place("Triage @general", &catalog, work, None);
+        assert_eq!(collision_from_work.place.key, "work");
+        assert_eq!(collision_from_work.override_project, None);
+
+        // Escaped tokens do not route.
+        let escaped = resolve_place(r"Mention \@aven in docs", &catalog, personal, None);
+        assert_eq!(escaped.place.key, "default");
+        assert_eq!(escaped.override_project, None);
+
+        // First matching @project wins when multiple appear.
+        let first_selected = resolve_place("Sync @home with @aven", &catalog, personal, None);
+        assert_eq!(first_selected.place.key, "default");
+        assert_eq!(first_selected.override_project, None);
+        let first_cross = resolve_place("Sync @aven with @blog", &catalog, personal, None);
+        assert_eq!(first_cross.place.key, "work");
+        assert_eq!(
+            first_cross.override_project,
+            Some(("work".to_string(), "aven".to_string()))
+        );
+
+        // Ignored cross-workspace pair is suppressed, while another still routes.
+        let ignored = ("work".to_string(), "aven".to_string());
+        let suppressed = resolve_place("Fix flake @aven", &catalog, personal, Some(&ignored));
+        assert_eq!(suppressed.place.key, "default");
+        assert_eq!(suppressed.override_project, None);
+        let fallback = resolve_place("Fix @aven then @blog", &catalog, personal, Some(&ignored));
+        assert_eq!(fallback.place.key, side.key);
+        assert_eq!(
+            fallback.override_project,
+            Some(("side".to_string(), "blog".to_string()))
+        );
+    }
+
+    #[test]
+    fn two_pass_parsing_uses_cross_workspace_effective_place() {
+        let catalog = multi_catalog();
+        let personal = catalog.place("default").unwrap();
+        let text = "Fix flake @aven #ci #errand !high";
+        let resolved = resolve_place(text, &catalog, personal, None);
+        assert_eq!(resolved.place.key, "work");
+
+        let reading = read(text, resolved.place);
+        assert_eq!(reading.project.as_deref(), Some("aven"));
+        assert_eq!(reading.labels, ["ci"]);
+        assert_eq!(reading.priority, Some(TaskPriority::High));
+
+        let plain = plain_task(text, resolved.place, false).unwrap();
+        assert_eq!(plain.title, "Fix flake #errand");
+        assert_eq!(plain.priority, TaskPriority::High);
+
+        assert_eq!(agent_text(text, resolved.place), "Fix flake #errand !high");
+    }
+
+    #[test]
+    fn has_cross_workspace_project_tracks_whether_token_remains() {
+        let catalog = multi_catalog();
+        let personal = catalog.place("default").unwrap();
+        let target = ("work".to_string(), "aven".to_string());
+
+        assert!(has_cross_workspace_project(
+            "Fix flake @aven tomorrow",
+            &catalog,
+            personal,
+            &target
+        ));
+        assert!(!has_cross_workspace_project(
+            "Fix flake @av tomorrow",
+            &catalog,
+            personal,
+            &target
+        ));
+        assert!(!has_cross_workspace_project(
+            r"Fix flake \@aven",
+            &catalog,
+            personal,
+            &target
+        ));
+    }
+
+    #[test]
+    fn cross_workspace_suggestions_rank_selected_first_and_skip_shadowed_keys() {
+        let catalog = multi_catalog();
+        let personal = catalog.place("default").unwrap();
+        let work = catalog.place("work").unwrap();
+        let word = |word: &str| CaretWord {
+            start: 0,
+            word: word.to_string(),
+        };
+
+        // `@` offers Personal projects first (with prefixes), then non-shadowed
+        // cross-workspace projects (with workspace names). Work's `general` is
+        // shadowed by Personal's `general` and omitted.
+        let all: Vec<_> = launcher_suggestions(&word("@"), &[], &catalog, personal, personal)
+            .into_iter()
+            .map(|suggestion| (suggestion.label, suggestion.hint))
+            .collect();
+        assert_eq!(
+            all,
+            [
+                ("Home".to_string(), "HOM".to_string()),
+                ("General".to_string(), "GEN".to_string()),
+                ("Aven".to_string(), "Work".to_string()),
+                ("Blog".to_string(), "Side".to_string()),
+            ]
+        );
+
+        // Typing `@av` suggests Aven (Work); once exact `@aven`, popup settles.
+        let matching: Vec<_> =
+            launcher_suggestions(&word("@av"), &[], &catalog, personal, personal)
+                .into_iter()
+                .map(|suggestion| (suggestion.label, suggestion.hint))
+                .collect();
+        assert_eq!(matching, [("Aven".to_string(), "Work".to_string())]);
+        assert!(launcher_suggestions(&word("@aven"), &[], &catalog, personal, personal).is_empty());
+
+        // `#` suggestions use the effective workspace (e.g. Work when routed by @aven).
+        let work_labels: Vec<_> = launcher_suggestions(&word("#"), &[], &catalog, personal, work)
+            .into_iter()
+            .map(|suggestion| suggestion.label)
+            .collect();
+        assert_eq!(work_labels, ["bug", "ci"]);
     }
 
     #[test]

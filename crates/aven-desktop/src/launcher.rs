@@ -24,8 +24,9 @@ use crate::images::{pasted_image, read_image};
 use crate::input::{Editor, EditorEvent, Mode, Tint};
 use crate::kit::*;
 use crate::launch::{
-    Catalog, Created, LaunchEvent, LaunchJob, LaunchMode, Place, agent_text, launcher_suggestions,
-    merged, plain_task, read, tokens,
+    Catalog, Created, LaunchEvent, LaunchJob, LaunchMode, Place, agent_text,
+    has_cross_workspace_project, launcher_suggestions, merged, plain_task, read, resolve_place,
+    tokens,
 };
 use crate::platform;
 use crate::theme::{Theme, theme};
@@ -461,6 +462,9 @@ pub struct Launcher {
     suggestion: usize,
     /// The word whose suggestions Escape closed.
     dismissed: Option<CaretWord>,
+    /// A cross-workspace `@project` `(workspace_key, project_key)` suppressed
+    /// by an explicit workspace switch until edited out of the text.
+    ignored_cross_project: Option<(String, String)>,
     /// Whether Option alone is held, which swaps the key hints.
     alt: bool,
     /// Whether the window has been in front since it was shown, so losing
@@ -523,6 +527,7 @@ impl Launcher {
             menu: None,
             suggestion: 0,
             dismissed: None,
+            ignored_cross_project: None,
             alt: false,
             shown: false,
             visible: false,
@@ -583,6 +588,21 @@ impl Launcher {
             .unwrap_or_default()
     }
 
+    /// The workspace this capture currently targets: `self.place(cx)`, or a
+    /// different workspace routed to by an `@project` token in the text.
+    fn effective_place(&self, cx: &App) -> (Place, Option<(String, String)>) {
+        let catalog = &cx.global::<Host>().catalog;
+        let selected = self.place(cx);
+        let text = self.editor.read(cx).text();
+        let resolved = resolve_place(
+            text,
+            catalog,
+            &selected,
+            self.ignored_cross_project.as_ref(),
+        );
+        (resolved.place.clone(), resolved.override_project)
+    }
+
     fn payload(&self, cx: &App) -> Payload {
         Payload {
             text: self.editor.read(cx).text().to_string(),
@@ -618,6 +638,7 @@ impl Launcher {
         self.labels.clear();
         self.images.clear();
         self.menu = None;
+        self.ignored_cross_project = None;
         if matches!(self.phase, Phase::Error(_)) {
             self.phase = Phase::Idle;
         }
@@ -642,7 +663,7 @@ impl Launcher {
     /// Colours the text's tokens as what they set.
     fn retint(&self, cx: &mut Context<Self>) {
         let t = theme(cx);
-        let place = self.place(cx);
+        let (place, _) = self.effective_place(cx);
         let tints = tokens(self.editor.read(cx).text(), &place)
             .into_iter()
             .map(|(range, token)| token_tint(range, token, &t))
@@ -663,6 +684,18 @@ impl Launcher {
             EditorEvent::Changed => {
                 if matches!(self.phase, Phase::Error(_)) {
                     self.phase = Phase::Idle;
+                }
+                if let Some(ignored) = &self.ignored_cross_project {
+                    let catalog = &cx.global::<Host>().catalog;
+                    let selected = self.place(cx);
+                    if !has_cross_workspace_project(
+                        self.editor.read(cx).text(),
+                        catalog,
+                        &selected,
+                        ignored,
+                    ) {
+                        self.ignored_cross_project = None;
+                    }
                 }
                 self.suggestion = 0;
                 self.menu = None;
@@ -710,7 +743,7 @@ impl Launcher {
         if matches!(self.phase, Phase::Sending(_) | Phase::Drafting { .. }) {
             return;
         }
-        let place = self.place(cx);
+        let (place, _) = self.effective_place(cx);
         if place.key.is_empty() {
             return;
         }
@@ -731,13 +764,19 @@ impl Launcher {
             .project
             .clone()
             .filter(|key| place.project(key).is_some());
+        let picked_labels: Vec<String> = self
+            .labels
+            .iter()
+            .filter(|label| place.labels.contains(label))
+            .cloned()
+            .collect();
         let id = crate::launch::next_job_id();
         let job = LaunchJob {
             id,
             mode,
             workspace: place.key.clone(),
             project: reading.project.or(picked),
-            labels: merged(&self.labels, &reading.labels),
+            labels: merged(&picked_labels, &reading.labels),
             text: agent_text(&text, &place),
             images: self.images.iter().map(|(image, _)| image.clone()).collect(),
         };
@@ -782,6 +821,38 @@ impl Launcher {
         self.press(Key::Other, cx);
     }
 
+    fn next_workspace(&mut self, _: &NextWorkspace, _: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_workspace(1, cx);
+    }
+
+    fn previous_workspace(
+        &mut self,
+        _: &PreviousWorkspace,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cycle_workspace(-1, cx);
+    }
+
+    fn cycle_workspace(&mut self, step: isize, cx: &mut Context<Self>) {
+        if matches!(self.phase, Phase::Sending(_) | Phase::Drafting { .. }) {
+            return;
+        }
+        let (effective, _) = self.effective_place(cx);
+        let places = &cx.global::<Host>().catalog.places;
+        if places.len() < 2 {
+            return;
+        }
+        let at = places
+            .iter()
+            .position(|place| place.key == effective.key)
+            .unwrap_or(0);
+        let next = ((at as isize + step).rem_euclid(places.len() as isize)) as usize;
+        let key = places[next].key.clone();
+        self.menu = None;
+        self.pick_workspace(key, cx);
+    }
+
     fn press(&mut self, key: Key, cx: &mut Context<Self>) {
         let (ai, agent) = self.ai(cx);
         if let Some(how) = send_for(key, ai, agent) {
@@ -796,6 +867,20 @@ impl Launcher {
     }
 
     fn pick_workspace(&mut self, key: String, cx: &mut Context<Self>) {
+        let (_, override_project) = self.effective_place(cx);
+        if let Some((override_ws, override_proj)) = override_project {
+            if key != override_ws {
+                self.ignored_cross_project = Some((override_ws, override_proj));
+            } else {
+                self.ignored_cross_project = None;
+            }
+        } else if self
+            .ignored_cross_project
+            .as_ref()
+            .is_some_and(|(ws, _)| ws == &key)
+        {
+            self.ignored_cross_project = None;
+        }
         if self.place(cx).key != key {
             self.project = None;
             self.labels.clear();
@@ -833,7 +918,7 @@ impl Launcher {
     }
 
     fn rows(&self, kind: MenuKind, cx: &App) -> Vec<(Row, MenuPick)> {
-        let place = self.place(cx);
+        let (place, _) = self.effective_place(cx);
         match kind {
             MenuKind::Workspace => cx
                 .global::<Host>()
@@ -938,9 +1023,16 @@ impl Launcher {
         if self.dismissed.as_ref() == Some(&word) {
             return None;
         }
-        let place = self.place(cx);
-        let mut held = self.labels.clone();
-        for (range, token) in tokens(editor.text(), &place) {
+        let catalog = &cx.global::<Host>().catalog;
+        let selected = self.place(cx);
+        let (effective, _) = self.effective_place(cx);
+        let mut held: Vec<String> = self
+            .labels
+            .iter()
+            .filter(|label| effective.labels.contains(label))
+            .cloned()
+            .collect();
+        for (range, token) in tokens(editor.text(), &effective) {
             if let Token::Label(label) = token
                 && range.start != word.start
                 && !held.contains(&label)
@@ -948,7 +1040,7 @@ impl Launcher {
                 held.push(label);
             }
         }
-        let found = launcher_suggestions(&word, &held, &place);
+        let found = launcher_suggestions(&word, &held, catalog, &selected, &effective);
         (!found.is_empty()).then_some((word, found))
     }
 
@@ -966,6 +1058,9 @@ impl Launcher {
         let mut written = token_text(&suggestion.token);
         if !spaced {
             written.push(' ');
+        }
+        if matches!(suggestion.token, Token::Project(_)) {
+            self.ignored_cross_project = None;
         }
         self.editor.update(cx, |editor, cx| {
             editor.replace(word.start..end, &written, window, cx);
@@ -1191,7 +1286,7 @@ impl Launcher {
                 )
                 .into_any_element();
         }
-        let place = self.place(cx);
+        let (place, override_project) = self.effective_place(cx);
         let reading = read(self.editor.read(cx).text(), &place);
         let (ai, agent) = self.ai(cx);
         let ai = ai && agent;
@@ -1204,9 +1299,38 @@ impl Launcher {
             .or(self.project.as_deref())
             .and_then(|key| place.project(key))
             .or_else(|| place.projects.first().filter(|_| ai == other));
+        let multi_workspace = cx.global::<Host>().catalog.places.len() > 1;
+        let ws_menu_open = self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.kind == MenuKind::Workspace);
+        let overridden = override_project.is_some();
         let workspace = self
             .pick_button(MenuKind::Workspace, place.name.clone(), cx, t)
-            .child(place.name.clone());
+            .when(overridden && !ws_menu_open, |button| {
+                button
+                    .bg(t.tint)
+                    .text_color(t.accent)
+                    .shadow(vec![t.inset_ring(t.tint_line)])
+            })
+            .when_some(override_project.as_ref(), |button, (_, project_key)| {
+                button.hint(Hint::new(format!("From @{project_key} in the text")))
+            })
+            .when(!overridden && multi_workspace, |button| {
+                button.hint(Hint::new(by_platform!(
+                    "Switch workspace (Tab / ⇧Tab)",
+                    "Switch workspace (Tab / Shift+Tab)"
+                )))
+            })
+            .child(place.name.clone())
+            .when(multi_workspace, |button| {
+                let key_color = if overridden && !ws_menu_open {
+                    t.accent.opacity(0.7)
+                } else {
+                    t.faint
+                };
+                button.child(kbd("Tab", key_color))
+            });
         let project = match project {
             Some(project) => self
                 .pick_button(MenuKind::Project, project.name.clone(), cx, t)
@@ -1217,9 +1341,14 @@ impl Launcher {
                 .child(icon("icons/ic-sparkle.svg", t.muted).size(px(12.)))
                 .child("Auto"),
         };
+        let picked_labels: Vec<&String> = self
+            .labels
+            .iter()
+            .filter(|label| place.labels.contains(label))
+            .collect();
         let mut chips = div().flex().items_center().gap(px(5.)).overflow_hidden();
-        for (ix, label) in self.labels.iter().enumerate() {
-            let label = label.clone();
+        for (ix, label) in picked_labels.iter().enumerate() {
+            let label = (*label).clone();
             chips = chips.child(
                 Self::chip(t).child(label.clone()).child(
                     div()
@@ -1242,7 +1371,7 @@ impl Launcher {
             );
         }
         for (ix, label) in reading.labels.iter().enumerate() {
-            if self.labels.contains(label) {
+            if picked_labels.contains(&label) {
                 continue;
             }
             chips = chips.child(
@@ -1257,7 +1386,7 @@ impl Launcher {
             );
         }
         // An empty row would add the footer's gap twice after the divider.
-        let has_chips = !self.labels.is_empty() || !reading.labels.is_empty();
+        let has_chips = !picked_labels.is_empty() || !reading.labels.is_empty();
         let add = if has_chips { "+" } else { "+ Label" };
         let keys = div().flex().items_center().gap(px(14.)).whitespace_nowrap();
         let keys =
@@ -1628,6 +1757,8 @@ impl Render for Launcher {
             .font_family(platform::ui_font())
             .on_action(cx.listener(Self::launch_review))
             .on_action(cx.listener(Self::launch_other))
+            .on_action(cx.listener(Self::next_workspace))
+            .on_action(cx.listener(Self::previous_workspace))
             .on_action(cx.listener(Self::suggest_next))
             .on_action(cx.listener(Self::suggest_previous))
             .on_action(cx.listener(Self::accept_suggestion))
