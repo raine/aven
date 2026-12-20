@@ -412,6 +412,8 @@ pub struct Root {
     list_refs: bool,
     /// Whether any task in the list has a date for the date column.
     list_dues: bool,
+    /// Widest epic progress count label in the Epics view, so bars align.
+    pub(crate) epic_counts_width: f32,
     pub(crate) prefs: Prefs,
     prefs_path: PathBuf,
     pub(crate) new_label: Entity<Editor>,
@@ -551,6 +553,7 @@ impl Root {
             list_wide: true,
             list_refs: true,
             list_dues: true,
+            epic_counts_width: 0.,
             prefs,
             new_label,
             prefs_path,
@@ -3270,6 +3273,11 @@ impl Root {
             .tasks
             .iter()
             .any(|task| !task.due.is_empty());
+        self.epic_counts_width = if self.session.snapshot.view.query == TaskQuery::Epics {
+            self.epic_counts_width(window)
+        } else {
+            0.
+        };
         let expanded = self.session.expanded;
         let columns = self.session.snapshot.view.columns;
         let list_el = self.render_list(window, cx);

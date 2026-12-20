@@ -12,8 +12,8 @@ use aven_core::recurrence::{RecurrenceSeriesId, RecurrenceSeriesState};
 use aven_host::store::ConflictTarget;
 use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, Context, Div, Entity, FocusHandle, FontWeight,
-    Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels, SharedString, Stateful, Window, canvas,
-    div, point, prelude::*,
+    Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels, SharedString, Stateful, TextRun,
+    Window, canvas, div, font, point, prelude::*,
 };
 
 use crate::actions::*;
@@ -491,6 +491,36 @@ impl Root {
         true
     }
 
+    /// Width of the widest counts label across the epics currently shown, so
+    /// every row places its progress bar in the same column.
+    pub(crate) fn epic_counts_width(&self, window: &Window) -> f32 {
+        let size = px(Text::Secondary.value());
+        let font = font(crate::platform::ui_font());
+        self.session
+            .snapshot
+            .tasks
+            .iter()
+            .filter_map(|task| task.epic.as_ref().map(EpicProgress::counts))
+            .map(|label| {
+                let run = TextRun {
+                    len: label.len(),
+                    font: font.clone(),
+                    color: gpui::black(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                f32::from(
+                    window
+                        .text_system()
+                        .shape_line(label.into(), size, &[run], None)
+                        .width
+                        .ceil(),
+                )
+            })
+            .fold(0.0_f32, f32::max)
+    }
+
     /// The epic's own cells in the Epics list.
     pub(crate) fn epic_cells(
         &self,
@@ -550,7 +580,7 @@ impl Root {
         cells.push(
             div()
                 .flex_none()
-                .min_w(px(132.))
+                .w(px(self.epic_counts_width))
                 .text_right()
                 .whitespace_nowrap()
                 .text(Text::Secondary)
