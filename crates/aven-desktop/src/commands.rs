@@ -870,7 +870,7 @@ impl Root {
             Entry::action("Copy ref", "y r", CopyRef)
                 .mark(Mark::Icon("icons/ic-copy.svg"))
                 .sep(),
-            Entry::action("Publish report as secret gist", "t g", PublishGist),
+            Entry::action("Publish as secret gist", "t g", PublishGist),
             delete_entry(),
         ];
         let options = MenuOptions {
@@ -1314,7 +1314,7 @@ impl Root {
                 Entry::action("Rename task", "e t", RenameTask),
                 Entry::action("Expand task", "↩", Expand),
                 Entry::action("Add to epic", "t c", AddToEpic),
-                Entry::action("Publish report as secret gist", "t g", PublishGist),
+                Entry::action("Publish as secret gist", "t g", PublishGist),
             ]);
             entries.push(if row.deleted {
                 Entry::action("Restore task", "t R", RestoreTask)
