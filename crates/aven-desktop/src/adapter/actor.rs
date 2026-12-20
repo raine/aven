@@ -2487,7 +2487,7 @@ impl Actor {
             Command::CopyReport(id) => match self.copy_report(&id).await {
                 Ok(text) => self.send(ReplyBody::Copied(text)),
                 Err(error) => self.send(ReplyBody::Notice(failed(
-                    "Could not copy the report",
+                    "Could not copy task as Markdown",
                     &error,
                 ))),
             },

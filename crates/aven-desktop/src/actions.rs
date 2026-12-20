@@ -324,7 +324,7 @@ pub const CHORDS: [(&str, &[(&str, &str)]); 6] = [
             ("d", "Description"),
             ("a", "Title and description"),
             ("n", "Notes"),
-            ("m", "Report"),
+            ("m", "Markdown"),
         ],
     ),
 ];
@@ -594,7 +594,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Copy Title", CopyTitle),
             MenuItem::action("Copy Description", CopyDescription),
             MenuItem::action("Copy Notes", CopyNotes),
-            MenuItem::action("Copy Task Report", CopyReport),
+            MenuItem::action("Copy Task as Markdown", CopyReport),
             MenuItem::action("Publish as Secret Gist…", PublishGist),
             MenuItem::separator(),
             MenuItem::action("Add to Epic…", AddToEpic),

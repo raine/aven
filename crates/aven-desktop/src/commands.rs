@@ -781,7 +781,7 @@ impl Root {
         let entries = vec![
             Entry::action("Expand", "↩", Expand).mark(Mark::Icon("icons/ic-expand.svg")),
             Entry::action("Copy ref", "y r", CopyRef).mark(Mark::Icon("icons/ic-copy.svg")),
-            Entry::action("Copy task report", "y m", CopyReport)
+            Entry::action("Copy task as Markdown", "y m", CopyReport)
                 .mark(Mark::Icon("icons/ic-copy.svg")),
             Entry::action("Mark canceled", "x", CancelTask)
                 .mark(Mark::Status(TaskStatus::Canceled)),
@@ -1325,7 +1325,7 @@ impl Root {
                 Entry::head("Copy"),
                 Entry::action("Copy ref", "y r", CopyRef),
                 Entry::action("Copy title", "y t", CopyTitle),
-                Entry::action("Copy task report as Markdown", "y m", CopyReport),
+                Entry::action("Copy task as Markdown", "y m", CopyReport),
             ]);
         }
         entries.extend([

@@ -142,7 +142,7 @@ const HELP: [(&str, &[(&str, &str)]); 6] = [
             ("Title", "y t"),
             ("Description", "y d"),
             ("Notes", "y n"),
-            ("Report", "y m"),
+            ("Markdown", "y m"),
             ("Secret gist", "t g"),
             ("This help", "?"),
         ],

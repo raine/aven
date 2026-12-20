@@ -1641,7 +1641,7 @@ impl Session {
                 }
             }
             ReplyBody::Copied(text) => {
-                self.copied_toast("task report");
+                self.copied_toast("task as Markdown");
                 applied.copy = Some(text);
             }
             ReplyBody::Launcher(catalog) => applied.launcher = Some(catalog),
