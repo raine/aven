@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 
 use accesskit::Role;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Bounds, Context, Entity, ExternalPaths, Global,
-    ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels,
-    SharedString, Subscription, SystemNotification, Transformation, Window,
+    Animation, AnimationExt, AnyElement, App, Bounds, Context, Entity, ExternalPaths, FontFeatures,
+    Global, ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit,
+    Pixels, SharedString, Subscription, SystemNotification, Transformation, Window,
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, img,
     point, prelude::*, radians, relative, size, svg,
 };
@@ -1646,6 +1646,7 @@ impl Render for Launcher {
                 .items_center()
                 .gap(px(8.))
                 .text(Text::Secondary)
+                .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
                 .text_color(t.faint)
                 .child(
                     svg()
