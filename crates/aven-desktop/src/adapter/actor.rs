@@ -1381,7 +1381,7 @@ impl Actor {
                 return;
             }
         };
-        let markdown = aven_host::task_render::task_markdown(&report);
+        let markdown = aven_host::task_render::task_gist_markdown(&report);
         let filename = aven_host::task_render::gist_filename(&report);
         let description = aven_host::task_render::gist_description(&report);
         let replies = self.replies.clone();

@@ -16,7 +16,7 @@ pub use json::{
     TaskRelatedJson, task_dependency_summary_json, task_epic_link_json, task_full_json,
     task_line_json_item, task_recurrence_json, task_related_json,
 };
-pub use markdown::{gist_description, gist_filename, task_markdown};
+pub use markdown::{gist_description, gist_filename, task_gist_markdown, task_markdown};
 pub use text::{
     print_full_task_report, print_task_dependency_summary, print_task_line_item, task_line_text,
 };

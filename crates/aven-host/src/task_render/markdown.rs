@@ -237,9 +237,14 @@ pub fn task_markdown(report: &TaskFullReport) -> String {
         output.push_str(" · updated ");
         output.push_str(&human_timestamp(&task.updated_at));
     }
-    output.push_str(
-        "\n\n<sub>Created with <a href=\"https://github.com/raine/aven\">aven</a></sub>\n",
-    );
+    output.push('\n');
+    output
+}
+
+pub fn task_gist_markdown(report: &TaskFullReport) -> String {
+    let mut output = task_markdown(report);
+    output
+        .push_str("\n<sub>Created with <a href=\"https://github.com/raine/aven\">aven</a></sub>\n");
     output
 }
 

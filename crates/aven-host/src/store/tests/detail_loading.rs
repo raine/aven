@@ -69,10 +69,13 @@ async fn task_full_report_renders_shareable_markdown() {
     assert!(markdown.contains("**Local** (`a`): `local title`"));
     assert!(markdown.contains("**Remote** (`b`): `remote title`"));
     assert!(markdown.contains(&format!("Aven · task `{task_id}`")));
-    assert!(markdown.ends_with(
+    assert!(!markdown.contains("Created with"));
+    assert!(markdown.ends_with('\n'));
+
+    let gist_markdown = crate::task_render::task_gist_markdown(&report);
+    assert!(gist_markdown.ends_with(
         "\n\n<sub>Created with <a href=\"https://github.com/raine/aven\">aven</a></sub>\n"
     ));
-    assert!(markdown.ends_with('\n'));
 }
 
 #[tokio::test]

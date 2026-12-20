@@ -173,7 +173,7 @@ impl App {
                 return;
             }
         };
-        let markdown = crate::task_render::task_markdown(&report);
+        let markdown = crate::task_render::task_gist_markdown(&report);
         let filename = crate::task_render::gist_filename(&report);
         let description = crate::task_render::gist_description(&report);
         if self.gist.start(markdown, filename, description) {
