@@ -1424,14 +1424,7 @@ impl Launcher {
                 ),
             };
         foot.child(workspace)
-            // The sparkle's own margin sits right of the slash, so it leans left.
-            .child(
-                div()
-                    .ml(px(-0.5))
-                    .mr(px(-3.5))
-                    .text_color(t.line2)
-                    .child("/"),
-            )
+            .child(div().text_color(t.line2).child("/"))
             .child(project)
             .child(
                 div()
