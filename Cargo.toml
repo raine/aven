@@ -36,7 +36,7 @@ zstd = "0.14.3"
 [package]
 name = "aven"
 publish = false
-version = "0.1.57"
+version = "0.1.58"
 edition = "2024"
 rust-version = "1.96"
 authors = ["Raine"]
@@ -53,8 +53,8 @@ desktop = ["dep:aven-desktop"]
 [dependencies]
 aven-ai-contract = { path = "crates/aven-ai-contract", version = "=0.1.0" }
 aven-protocol = { path = "crates/aven-protocol", version = "=0.1.0" }
-aven-core = { path = "crates/aven-core", version = "=0.1.40" }
-aven-host = { path = "crates/aven-host", version = "=0.1.0" }
+aven-core = { path = "crates/aven-core", version = "=0.1.41" }
+aven-host = { path = "crates/aven-host", version = "=0.1.1" }
 axum = "0.8"
 clap = { version = "4.5", features = ["derive"] }
 dirs = "6.0"
@@ -115,8 +115,8 @@ notify-rust = "4"
 [dev-dependencies]
 aven-conformance = { path = "crates/aven-conformance" }
 tokio = { workspace = true, features = ["test-util"] }
-aven-core = { path = "crates/aven-core", version = "=0.1.40", features = ["test-support"] }
-aven-host = { path = "crates/aven-host", version = "=0.1.0", features = ["test-support"] }
+aven-core = { path = "crates/aven-core", version = "=0.1.41", features = ["test-support"] }
+aven-host = { path = "crates/aven-host", version = "=0.1.1", features = ["test-support"] }
 proptest = { version = "1.11", default-features = false, features = ["std"] }
 zstd.workspace = true
 

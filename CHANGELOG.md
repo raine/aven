@@ -3,6 +3,17 @@ title: Changelog
 description: Release notes for aven.
 ---
 
+## v0.1.58 (2026-12-22)
+
+- New: Desktop quick capture lets you switch workspaces with `Tab` and `Shift+Tab`, or type `@project` to capture a task in another workspace without changing your default.
+- New: Press `g g` in Desktop to jump to the top of a list.
+- UX: Desktop lists such as Open and Ready now show the newest tasks first, without grouping by status. Press `v g` to group by status, project, or priority.
+- UX: Desktop shows recent creation and update times as compact ages such as `5m`, `3h`, and `2d`. Hover for the full timestamp.
+- UX: Copying a task as Markdown in Desktop or the TUI no longer includes the “Created with aven” footer. Published secret gists still include it.
+- UX: Desktop shows a spinner while AI drafts a task in Add Task.
+- UX: On macOS, the TUI shows a one-time hint when reminders are enabled but notifications are off. Press `Ctrl+N` to request permission if Aven hasn't asked yet.
+- Fix: Progress bars in Desktop's Epics view line up even when task counts differ in length.
+
 ## v0.1.57 (2026-12-19)
 
 Hey, the project is still very much alive. Just been focusing more on some [other](https://github.com/raine/draftmux) [projects](https://github.com/raine/chasm) lately.
