@@ -48,7 +48,7 @@ jobs:
             target: aarch64-apple-darwin
             artifact: aven-darwin-arm64
             use_cross: false
-          - os: macos-15
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             artifact: aven-darwin-amd64
             use_cross: false
@@ -57,7 +57,7 @@ jobs:
             artifact: aven-desktop-darwin-arm64
             features: desktop
             use_cross: false
-          - os: macos-15
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             artifact: aven-desktop-darwin-amd64
             features: desktop
@@ -174,7 +174,7 @@ jobs:
   # GitHub actions are pinned.
   sign-macos:
     needs: build
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
     environment: macos-signing
     permissions:
       contents: read
@@ -183,16 +183,20 @@ jobs:
       matrix:
         include:
           - artifact: aven-darwin-arm64
+            os: macos-15
             channel: terminal
             architecture: arm64
           - artifact: aven-darwin-amd64
+            os: macos-15-intel
             channel: terminal
             architecture: x86_64
           - artifact: aven-desktop-darwin-arm64
+            os: macos-15
             channel: desktop
             architecture: arm64
             dmg: Aven-arm64
           - artifact: aven-desktop-darwin-amd64
+            os: macos-15-intel
             channel: desktop
             architecture: x86_64
             dmg: Aven-amd64
