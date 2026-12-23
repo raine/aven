@@ -170,7 +170,7 @@ fn epic_columns_keep_a_blank_gutter_at_normal_and_narrow_widths() {
         let buffer = render_task_list_buffer(&list.source(), width, 4);
         let columns = task_list_columns_for_tasks(
             &list.source(),
-            width < 90,
+            width,
             &[&list.tasks[0]],
             EpicSelectionContext::default(),
         );
