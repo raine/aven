@@ -41,8 +41,8 @@ use aven_host::store::task_selection::TaskSelection;
 use aven_host::store::{
     ClosedTaskVisibility, EpicContext, PendingTaskAttachment, PriorityMutation, SelectionRestore,
     TaskDateField, TaskLayout, TaskOrder, TaskProjectionOrigin, TaskQuery, TaskScope,
-    TaskScopeTarget, TaskTextField, TaskViewState, TuiStore, mutation_committed, recurrence_draft,
-    task_creation_committed,
+    TaskScopeTarget, TaskTextField, TaskViewState, TuiStore, committed_mutation_error,
+    mutation_committed, recurrence_draft, task_creation_committed,
 };
 use aven_host::sync::encrypted::{DaemonRound, DaemonSync};
 use aven_host::sync::error_explanations::ErrorAction;
@@ -305,6 +305,9 @@ struct Actor {
     handled: u64,
     /// The task the view has selected, which refreshes keep in the list.
     selected: Option<TaskId>,
+    /// Tasks listed although the view lost them, because they were selected or
+    /// just finished. They go once selection is elsewhere.
+    lingering: Vec<TaskId>,
     arrange: Arrange,
     /// Views last shown as columns.
     column_views: Vec<TaskQuery>,
@@ -400,6 +403,7 @@ impl Actor {
             invitation: None,
             handled: 0,
             selected: None,
+            lingering: Vec::new(),
             arrange: Arrange::default(),
             column_views: Vec::new(),
             undoable: Vec::new(),
@@ -943,23 +947,79 @@ impl Actor {
     }
 
     /// Refreshes the projection. Hiding the selected task is left for the next
-    /// refresh after selection moves on, so a finished row stays under the cursor.
+    /// refresh after selection moves on, so its row stays under the cursor.
     async fn refresh(&mut self) -> Result<()> {
         let selected = self.selected.clone();
-        let at = selected
-            .as_ref()
-            .and_then(|id| self.store.tasks.iter().position(|item| item.task.id == *id));
+        let kept = self.rows_to_keep(None);
+        // Before the load, so a failed one is not tried again at every poll.
+        self.lingering.clear();
         self.store.refresh(selected.as_ref()).await?;
-        let (Some(id), Some(at)) = (selected, at) else {
-            return Ok(());
-        };
-        if self.store.tasks.iter().all(|item| item.task.id != id)
-            && let Some(item) = self.store.load_task_item(&id).await?
-            && !item.task.deleted
-        {
-            self.store.insert_task(at.min(self.store.tasks.len()), item);
+        self.put_back(kept).await
+    }
+
+    /// Where the rows are that stay listed through a load, even if the view no
+    /// longer has them: the selected one and `finished`.
+    fn rows_to_keep(&self, finished: Option<&TaskId>) -> Vec<(usize, TaskId)> {
+        let kept = |id: &TaskId| self.selected.as_ref() == Some(id) || finished == Some(id);
+        let rows = self.store.tasks.iter().map(|item| &item.task.id);
+        rows.enumerate()
+            .filter(|(_, id)| kept(id))
+            .map(|(at, id)| (at, id.clone()))
+            .collect()
+    }
+
+    async fn put_back(&mut self, kept: Vec<(usize, TaskId)>) -> Result<()> {
+        self.lingering.clear();
+        // The session keeps finished rows itself, in its Done group.
+        let gathers_done = !view_info(&self.store, &self.arrange).lists_closed();
+        for (at, id) in kept {
+            if self.store.tasks.iter().all(|item| item.task.id != id)
+                && let Some(item) = self.store.load_task_item(&id).await?
+                && !item.task.deleted
+            {
+                if !(gathers_done && item.task.status.is_terminal()) {
+                    self.lingering.push(id);
+                }
+                self.store.insert_task(at.min(self.store.tasks.len()), item);
+            }
         }
         Ok(())
+    }
+
+    /// Whether a row the view lost is still listed without being selected.
+    fn left_a_row(&self) -> bool {
+        let mut rows = self.lingering.iter();
+        rows.any(|id| self.selected.as_ref() != Some(id))
+    }
+
+    /// Runs `steps` that each ask the store for a load, then loads once.
+    async fn loading_once<T>(
+        &mut self,
+        steps: impl AsyncFnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        if !self.store.hold_loads() {
+            return Box::pin(steps(self)).await;
+        }
+        // Boxed, so the steps' futures don't grow every command's.
+        let done = Box::pin(steps(self)).await;
+        let loaded = self.store.release_loads().await;
+        let done = done?;
+        loaded?;
+        Ok(done)
+    }
+
+    /// Like [`Self::loading_once`] for writes, which stand when the load after
+    /// them fails.
+    async fn writing_once<T>(
+        &mut self,
+        writes: impl AsyncFnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        self.store.hold_loads();
+        let done = Box::pin(writes(self)).await;
+        let loaded = self.store.release_loads().await;
+        let done = done?;
+        loaded.map_err(committed_mutation_error)?;
+        Ok(done)
     }
 
     /// Resolves a task, bringing back one the view keeps but the store dropped.
@@ -1413,6 +1473,11 @@ impl Actor {
 
     /// Keeps each view's column choice.
     async fn show_view(&mut self, query: TaskQuery) -> Result<()> {
+        self.loading_once(async |actor| actor.switch_view(query).await)
+            .await
+    }
+
+    async fn switch_view(&mut self, query: TaskQuery) -> Result<()> {
         if self.store.view_state.layout == TaskLayout::Columns {
             let current = self.store.view_state.query;
             self.column_views.retain(|view| *view != current);
@@ -1441,11 +1506,15 @@ impl Actor {
     }
 
     async fn show_recurring(&mut self, lifecycle: RecurrenceSeriesLifecycleFilter) -> Result<()> {
-        if self.store.view_state.query != TaskQuery::Recurring {
-            self.show_view(TaskQuery::Recurring).await?;
-        }
-        self.set_filters(|state| state.recurring.lifecycle = lifecycle)
-            .await
+        self.loading_once(async |actor| {
+            if actor.store.view_state.query != TaskQuery::Recurring {
+                actor.switch_view(TaskQuery::Recurring).await?;
+            }
+            actor
+                .set_filters(|state| state.recurring.lifecycle = lifecycle)
+                .await
+        })
+        .await
     }
 
     async fn set_columns(&mut self, on: bool) -> Result<()> {
@@ -1572,9 +1641,13 @@ impl Actor {
         match command {
             Command::ShowView(query) => self.show_view(*query).await,
             Command::ShowDue => {
-                self.show_view(TaskQuery::Overdue).await?;
-                self.set_filters(|state| state.filter_modifiers.due_today = true)
-                    .await
+                self.loading_once(async |actor| {
+                    actor.switch_view(TaskQuery::Overdue).await?;
+                    actor
+                        .set_filters(|state| state.filter_modifiers.due_today = true)
+                        .await
+                })
+                .await
             }
             Command::SetClosed(closed) => {
                 let closed = if *closed {
@@ -1654,23 +1727,31 @@ impl Actor {
                     ViewOrder::Project => TaskOrder::Project,
                     ViewOrder::Title => TaskOrder::Title,
                 };
-                self.store
-                    .set_order_restoring(core, &SelectionRestore::Default)
-                    .await?;
-                if from_queue && self.column_views.contains(&TaskQuery::Open) {
-                    self.set_columns(true).await?;
-                }
-                Ok(())
+                self.loading_once(async |actor| {
+                    let store = &mut actor.store;
+                    store
+                        .set_order_restoring(core, &SelectionRestore::Default)
+                        .await?;
+                    if from_queue && actor.column_views.contains(&TaskQuery::Open) {
+                        actor.set_columns(true).await?;
+                    }
+                    Ok(())
+                })
+                .await
             }
             Command::ReverseOrder => {
                 let from_queue = self.store.view_state.query == TaskQuery::Queue;
-                self.store
-                    .reverse_sort_restoring(&SelectionRestore::Default)
-                    .await?;
-                if from_queue && self.column_views.contains(&TaskQuery::Open) {
-                    self.set_columns(true).await?;
-                }
-                Ok(())
+                self.loading_once(async |actor| {
+                    let store = &mut actor.store;
+                    store
+                        .reverse_sort_restoring(&SelectionRestore::Default)
+                        .await?;
+                    if from_queue && actor.column_views.contains(&TaskQuery::Open) {
+                        actor.set_columns(true).await?;
+                    }
+                    Ok(())
+                })
+                .await
             }
             Command::SetGroup(group) => {
                 self.arrange.group = *group;
@@ -1891,7 +1972,10 @@ impl Actor {
             anyhow::bail!(JOIN_PAUSE);
         }
         let outcome = match command {
-            Command::Bulk(ids, bulk) => self.bulk(ids, bulk).await?,
+            Command::Bulk(ids, bulk) => {
+                self.writing_once(async |actor| actor.bulk(ids, bulk).await)
+                    .await?
+            }
             Command::CreateChild(epic, title) => {
                 let context = self.epic_context(epic).await?;
                 let draft = TaskDraft {
@@ -1976,10 +2060,24 @@ impl Actor {
             Command::Keep(id) => self.keep(id).await?,
             Command::Unkeep(id) => self.unkeep(id).await?,
             Command::SetStatus(id, status) => {
+                let listed = self.store.tasks.iter().any(|item| item.task.id == *id);
                 let selection = self.selection(id).await?;
-                self.store
-                    .mutate_status_selection(&selection, *status, true)
-                    .await?;
+                let subject = self.subject(id);
+                let kept = self.rows_to_keep(status.is_terminal().then_some(id));
+                self.writing_once(async |actor| {
+                    let store = &mut actor.store;
+                    store
+                        .mutate_status_selection(&selection, *status, false)
+                        .await
+                })
+                .await?;
+                self.put_back(kept)
+                    .await
+                    .map_err(committed_mutation_error)?;
+                // One the view never had is only there to join the Done group.
+                if !listed && self.store.tasks.iter().any(|item| item.task.id == *id) {
+                    self.lingering.push(id.clone());
+                }
                 let open = (self.store.tasks.iter())
                     .find(|item| item.task.id == *id && item.task.is_epic)
                     .filter(|_| status.is_terminal())
@@ -1989,7 +2087,7 @@ impl Actor {
                     TaskStatus::Canceled => "Canceled".to_string(),
                     status => format!("Moved to {}", status_label(*status)),
                 };
-                let saved = Toast::done(change).subject(self.subject(id));
+                let saved = Toast::done(change).subject(subject);
                 Outcome::saved(match open.filter(|(_, progress)| progress.open > 0) {
                     Some((title, progress)) => {
                         saved.detail(format!("{title} still has {} open tasks", progress.open))
@@ -2049,9 +2147,13 @@ impl Actor {
             Command::SetDeleted(id, deleted) => {
                 let selection = self.selection(id).await?;
                 let subject = self.subject(id);
-                self.store
-                    .mutate_deleted_selection(&selection, *deleted, false)
-                    .await?;
+                self.writing_once(async |actor| {
+                    let store = &mut actor.store;
+                    store
+                        .mutate_deleted_selection(&selection, *deleted, false)
+                        .await
+                })
+                .await?;
                 if *deleted {
                     Outcome::saved(Toast::done("Deleted").subject(subject))
                         .with_go("Show deleted", Command::FilterDeleted(DeletedFilter::Show))
@@ -2151,29 +2253,40 @@ impl Actor {
         due_on: &Option<Option<String>>,
     ) -> Result<Outcome> {
         let selection = self.selection(id).await?;
+        let subject = self.subject(id);
+        let kept = self.rows_to_keep(None);
         let today = Local::now().date_naive();
         let mut changes = Vec::new();
-        if let Some(at) = available_at {
-            self.store
-                .mutate_date_selection(&selection, TaskDateField::Availability, at.clone(), true)
-                .await?;
-            changes.push(at.as_deref().map_or_else(
-                || "available now".to_string(),
-                |at| format!("hidden until {}", available_text(at, today).to_lowercase()),
-            ));
-        }
-        if let Some(due) = due_on {
-            let selection = self.selection(id).await?;
-            self.store
-                .mutate_date_selection(&selection, TaskDateField::Due, due.clone(), true)
-                .await?;
-            changes.push(due.as_deref().map_or_else(
-                || "due date cleared".to_string(),
-                |due| format!("due {}", due_text(due, today).to_lowercase()),
-            ));
-        }
+        self.writing_once(async |actor| {
+            let store = &mut actor.store;
+            if let Some(at) = available_at {
+                let field = TaskDateField::Availability;
+                store
+                    .mutate_date_selection(&selection, field, at.clone(), false)
+                    .await?;
+                changes.push(at.as_deref().map_or_else(
+                    || "available now".to_string(),
+                    |at| format!("hidden until {}", available_text(at, today).to_lowercase()),
+                ));
+            }
+            if let Some(due) = due_on {
+                let field = TaskDateField::Due;
+                store
+                    .mutate_date_selection(&selection, field, due.clone(), false)
+                    .await?;
+                changes.push(due.as_deref().map_or_else(
+                    || "due date cleared".to_string(),
+                    |due| format!("due {}", due_text(due, today).to_lowercase()),
+                ));
+            }
+            Ok(())
+        })
+        .await?;
+        self.put_back(kept)
+            .await
+            .map_err(committed_mutation_error)?;
         let outcome =
-            Outcome::saved(Toast::done(capitalised(&changes.join(", "))).subject(self.subject(id)));
+            Outcome::saved(Toast::done(capitalised(&changes.join(", "))).subject(subject));
         Ok(match available_at {
             Some(Some(_)) => {
                 outcome.with_go("View in Upcoming", Command::ShowView(TaskQuery::Upcoming))
@@ -2513,8 +2626,14 @@ impl Actor {
                 if !matches!(command, Command::Goto(_)) {
                     self.selected = None;
                 }
+                let loaded = self.store.last_refresh;
                 match self.navigate(&command).await {
-                    Ok(()) => self.send_list().await,
+                    Ok(()) => {
+                        if self.store.last_refresh != loaded {
+                            self.lingering.clear();
+                        }
+                        self.send_list().await;
+                    }
                     Err(error) => {
                         self.send(ReplyBody::SaveFailed(command, error.to_string()));
                         self.send_list().await;
@@ -2527,10 +2646,8 @@ impl Actor {
                         // These save without refreshing the projection.
                         let refreshed = match command {
                             Command::AddNote(..)
-                            | Command::Bulk(..)
                             | Command::Keep(_)
                             | Command::Unkeep(_)
-                            | Command::SetDeleted(..)
                             | Command::DeleteNote(..)
                             | Command::AddImage(..)
                             | Command::DeleteImage(..)
@@ -2540,12 +2657,14 @@ impl Actor {
                         match refreshed {
                             Ok(()) => self.send_list().await,
                             Err(error) => {
+                                self.store.forget_covered_writes();
                                 self.send(ReplyBody::SavedRefreshFailed(error.to_string()));
                             }
                         }
                         self.finish_write(&command, outcome);
                     }
                     Err(error) if mutation_committed(&error) || task_creation_committed(&error) => {
+                        self.store.forget_covered_writes();
                         self.send(ReplyBody::SavedRefreshFailed(error.to_string()));
                     }
                     Err(error) => {
@@ -2681,7 +2800,8 @@ impl Actor {
                 _ = clock.tick() => self.outside_change().await,
                 _ = poll.tick() => {
                     self.watch_config().await;
-                    if self.store.outside_writes().await.unwrap_or(false) {
+                    let outside = self.store.outside_writes().await.unwrap_or(false);
+                    if outside || self.left_a_row() {
                         self.outside_change().await;
                     }
                 }
@@ -4623,6 +4743,399 @@ mod tests {
             "{bodies:?}"
         );
         assert!(matches!(bodies[1], ReplyBody::List(_)), "{bodies:?}");
+    }
+
+    /// The app's session on this actor's replies, as the window drives it.
+    struct Screen {
+        session: Session,
+        requests: mpsc::UnboundedReceiver<Request>,
+        replies: mpsc::UnboundedReceiver<Reply>,
+    }
+
+    impl Screen {
+        async fn new(actor: &mut Actor, replies: mpsc::UnboundedReceiver<Reply>) -> Self {
+            let (sent, requests) = mpsc::unbounded_channel();
+            let session = Session::new(snapshot(&actor.store, Local::now()), sent);
+            let mut screen = Self {
+                session,
+                requests,
+                replies,
+            };
+            screen.settle(actor).await;
+            screen
+        }
+
+        /// Answers what the session asks for until it asks for nothing.
+        async fn settle(&mut self, actor: &mut Actor) {
+            loop {
+                while let Ok(reply) = self.replies.try_recv() {
+                    self.session.apply(reply);
+                }
+                let Ok(request) = self.requests.try_recv() else {
+                    break;
+                };
+                Box::pin(actor.handle(request)).await;
+            }
+        }
+
+        fn shows(&self) -> (Snapshot, Option<Detail>, Option<TaskId>) {
+            let session = &self.session;
+            let mut list = session.snapshot.clone();
+            // The rows are in arbitrary order; the groups say what shows where.
+            let order: Vec<Vec<TaskId>> = (list.groups.iter())
+                .map(|group| {
+                    let ids = group.rows.iter().map(|row| list.tasks[*row].id.clone());
+                    ids.collect()
+                })
+                .collect();
+            list.tasks.sort_by(|a, b| a.id.cmp(&b.id));
+            // This only stands in until the details load, which every list
+            // asks for.
+            for row in &mut list.tasks {
+                row.activity.clear();
+            }
+            for (group, ids) in list.groups.iter_mut().zip(order) {
+                group.rows = (ids.iter())
+                    .map(|id| list.tasks.iter().position(|row| row.id == *id).unwrap())
+                    .collect();
+            }
+            (list, session.detail.clone(), session.selected.clone())
+        }
+    }
+
+    /// Each command loads the projection once, and what it leaves on screen is
+    /// what a refresh after it would show.
+    async fn commands_load_once_and_leave_nothing_to_refresh(query: TaskQuery) {
+        let day = |days: chrono::Days| Some(Some((Local::now().date_naive() + days).to_string()));
+        let at = move |days| Some(Some(format!("{}T00:00:00Z", day(days).flatten().unwrap())));
+        let (soon, later) = (chrono::Days::new(3), chrono::Days::new(9));
+        type Make = Box<dyn Fn(&dyn Fn(&str) -> TaskId) -> Command>;
+        let status = |title: &'static str, status| -> Make {
+            Box::new(move |id| Command::SetStatus(id(title), status))
+        };
+        let bulk = |bulk: Bulk| -> Make {
+            Box::new(move |id| Command::Bulk(vec![id("One"), id("Two")], bulk.clone()))
+        };
+        let commands: Vec<(&str, Make)> = vec![
+            ("done", status("One", TaskStatus::Done)),
+            ("done elsewhere", status("Two", TaskStatus::Done)),
+            ("active", status("One", TaskStatus::Active)),
+            ("active elsewhere", status("Two", TaskStatus::Active)),
+            ("epic done", status("Epic", TaskStatus::Done)),
+            ("bulk done", bulk(Bulk::Status(TaskStatus::Done))),
+            ("bulk active", bulk(Bulk::Status(TaskStatus::Active))),
+            ("bulk priority", bulk(Bulk::Priority(TaskPriority::High))),
+            (
+                "bulk dates",
+                bulk(Bulk::Schedule {
+                    available_at: at(soon),
+                    due_on: day(later),
+                }),
+            ),
+            ("bulk delete", bulk(Bulk::Deleted(true))),
+            (
+                "bulk delete one",
+                Box::new(|id| Command::Bulk(vec![id("One")], Bulk::Deleted(true))),
+            ),
+            (
+                "bulk epic",
+                Box::new(|id| Command::Bulk(vec![id("One"), id("Two")], Bulk::Epic(id("Epic")))),
+            ),
+            (
+                "bulk labels",
+                bulk(Bulk::Labels {
+                    selected: vec!["bug".to_string()],
+                    partial: Vec::new(),
+                }),
+            ),
+            (
+                "delete",
+                Box::new(|id| Command::SetDeleted(id("One"), true)),
+            ),
+            (
+                "delete elsewhere",
+                Box::new(|id| Command::SetDeleted(id("Two"), true)),
+            ),
+            (
+                "dates",
+                Box::new(move |id| Command::SetSchedule {
+                    id: id("One"),
+                    available_at: at(soon),
+                    due_on: day(later),
+                }),
+            ),
+            (
+                "dates elsewhere",
+                Box::new(move |id| Command::SetSchedule {
+                    id: id("Two"),
+                    available_at: at(soon),
+                    due_on: day(later),
+                }),
+            ),
+            (
+                "title",
+                Box::new(|id| Command::SetTitle(id("One"), "Renamed".to_string())),
+            ),
+            (
+                "priority",
+                Box::new(|id| Command::SetPriority(id("One"), TaskPriority::High)),
+            ),
+            (
+                "labels",
+                Box::new(|id| Command::SetLabels(id("One"), vec!["bug".to_string()])),
+            ),
+            (
+                "note",
+                Box::new(|id| Command::AddNote(id("One"), "Noted".to_string())),
+            ),
+            (
+                "child",
+                Box::new(|id| Command::AddChild(id("Epic"), id("One"))),
+            ),
+            (
+                "new child",
+                Box::new(|id| Command::CreateChild(id("Epic"), "Child".to_string())),
+            ),
+            (
+                "blocker",
+                Box::new(|id| Command::AddBlocker(id("One"), id("Two"))),
+            ),
+            ("keep", Box::new(|id| Command::Keep(id("One")))),
+            (
+                "create",
+                Box::new(|_| Command::Create(Box::new(new_task("New", "")))),
+            ),
+            (
+                "create repeating",
+                Box::new(|_| Command::Create(Box::new(new_task("Daily", "every day")))),
+            ),
+            ("undo", Box::new(|_| Command::Undo)),
+            ("due", Box::new(|_| Command::ShowDue)),
+            (
+                "columns",
+                Box::new(|_| Command::ShowView(TaskQuery::Active)),
+            ),
+            ("order", Box::new(|_| Command::SetOrder(ViewOrder::Title))),
+            ("reverse", Box::new(|_| Command::ReverseOrder)),
+            (
+                "recurring",
+                Box::new(|_| Command::ShowRecurring(RecurrenceSeriesLifecycleFilter::All)),
+            ),
+        ];
+        for (name, command) in &commands {
+            let name = format!("{name} in {query:?}");
+            let (_directory, mut actor, replies) = actor("One").await;
+            for title in ["Two", "Three"] {
+                actor.store.create_task(draft(title), None).await.unwrap();
+            }
+            let epic = TaskDraft {
+                is_epic: true,
+                ..draft("Epic")
+            };
+            actor.store.create_task(epic, None).await.unwrap();
+            let ids: HashMap<String, TaskId> = (actor.store.tasks.iter())
+                .map(|item| (item.task.title.clone(), item.task.id.clone()))
+                .collect();
+            actor.column_views = vec![TaskQuery::Active, TaskQuery::Open];
+            actor.watch_outside_writes().await;
+            let mut screen = Screen::new(&mut actor, replies).await;
+            screen.session.switch_view(Command::ShowView(query));
+            screen.settle(&mut actor).await;
+            if screen.session.snapshot.row(&ids["One"]).is_some() {
+                screen.session.select(ids["One"].clone());
+            }
+            screen.settle(&mut actor).await;
+
+            let before = actor.store.loads;
+            match command(&|title| ids[title].clone()) {
+                Command::SetStatus(id, status) => screen.session.set_status(&id, status),
+                command if command.is_navigation() => screen.session.switch_view(command),
+                command => screen.session.write(command),
+            }
+            screen.settle(&mut actor).await;
+            assert_eq!(actor.store.loads - before, 1, "{name}");
+            assert!(!actor.store.outside_writes().await.unwrap(), "{name}");
+
+            // A card dropped on Done shows there until the next poll, and so
+            // does a finished task the view doesn't list.
+            let leaves = [
+                "done elsewhere in Open",
+                "epic done in Open",
+                "done in Epics",
+                "done elsewhere in Epics",
+            ];
+            assert_eq!(actor.left_a_row(), leaves.contains(&&*name), "{name}");
+            if actor.left_a_row() {
+                actor.outside_change().await;
+                screen.settle(&mut actor).await;
+                assert!(!actor.left_a_row(), "{name}");
+            }
+
+            let shown = screen.shows();
+            actor.outside_change().await;
+            screen.settle(&mut actor).await;
+            let refreshed = screen.shows();
+            assert_eq!(shown.0, refreshed.0, "{name}: list");
+            assert_eq!(shown.1, refreshed.1, "{name}: detail");
+            assert_eq!(shown.2, refreshed.2, "{name}: selection");
+        }
+    }
+
+    #[tokio::test]
+    async fn commands_in_the_queue_need_one_load() {
+        commands_load_once_and_leave_nothing_to_refresh(TaskQuery::Queue).await;
+    }
+
+    #[tokio::test]
+    async fn commands_in_columns_need_one_load() {
+        commands_load_once_and_leave_nothing_to_refresh(TaskQuery::Open).await;
+    }
+
+    #[tokio::test]
+    async fn commands_in_a_status_view_need_one_load() {
+        commands_load_once_and_leave_nothing_to_refresh(TaskQuery::Todo).await;
+    }
+
+    #[tokio::test]
+    async fn commands_in_epics_need_one_load() {
+        commands_load_once_and_leave_nothing_to_refresh(TaskQuery::Epics).await;
+    }
+
+    /// Adding several tasks loads once and still leaves one undo for each.
+    #[tokio::test]
+    async fn a_bulk_add_to_an_epic_undoes_one_task_at_a_time() {
+        let (_directory, mut actor, mut replies) = actor("One").await;
+        for title in ["Two", "Three"] {
+            actor.store.create_task(draft(title), None).await.unwrap();
+        }
+        actor.store.create_task(draft("Plain"), None).await.unwrap();
+        let ids = ["One", "Two", "Three"].map(|title| task_id(&actor, title));
+        let epic = task_id(&actor, "Plain");
+        let children = async |actor: &Actor| {
+            let item = actor.store.load_task_item(&epic).await.unwrap().unwrap();
+            (item.epic_children.len(), item.task.is_epic)
+        };
+
+        let before = actor.store.loads;
+        let add = Command::Bulk(ids.to_vec(), Bulk::Epic(epic.clone()));
+        run(&mut actor, add).await;
+        assert_eq!(actor.store.loads - before, 1);
+        assert_eq!(children(&actor).await, (3, true));
+        for left in [(2, true), (1, true), (0, false)] {
+            run(&mut actor, Command::Undo).await;
+            assert_eq!(children(&actor).await, left);
+        }
+        bodies(&mut replies);
+    }
+
+    /// A row the view lost stays while it is selected, then goes.
+    #[tokio::test]
+    async fn an_open_row_that_left_the_view_goes_once_selection_moves_on() {
+        let (_directory, mut actor, _replies) = actor("One").await;
+        actor.store.create_task(draft("Two"), None).await.unwrap();
+        let (one, two) = (task_id(&actor, "One"), task_id(&actor, "Two"));
+        run(&mut actor, Command::ShowView(TaskQuery::Todo)).await;
+        run(&mut actor, Command::LoadDetail(one.clone())).await;
+        run(&mut actor, Command::SetStatus(one, TaskStatus::Active)).await;
+        assert!(lists_title(&actor, "One"));
+        assert!(!actor.left_a_row());
+
+        run(&mut actor, Command::LoadDetail(two)).await;
+        assert!(actor.left_a_row());
+        actor.outside_change().await;
+        assert!(!lists_title(&actor, "One"));
+        assert!(!actor.left_a_row());
+    }
+
+    #[tokio::test]
+    async fn a_task_that_leaves_the_view_is_still_named() {
+        let (_directory, mut actor, mut replies) = actor("One").await;
+        actor.store.create_task(draft("Two"), None).await.unwrap();
+        actor.store.create_task(draft("Three"), None).await.unwrap();
+        let [one, two, three] = ["One", "Two", "Three"].map(|title| task_id(&actor, title));
+        run(&mut actor, Command::ShowView(TaskQuery::Todo)).await;
+        run(&mut actor, Command::LoadDetail(one)).await;
+        let schedule = Command::SetSchedule {
+            id: two,
+            available_at: Some(Some("2031-04-01T00:00:00Z".to_string())),
+            due_on: None,
+        };
+        for command in [schedule, Command::SetStatus(three, TaskStatus::Active)] {
+            bodies(&mut replies);
+            run(&mut actor, command).await;
+            let (toast, _) = last_toast(&bodies(&mut replies)).unwrap();
+            assert!(toast.subject.is_some(), "{toast:?}");
+        }
+    }
+
+    /// One failed refresh reports once, not at every poll.
+    #[tokio::test]
+    async fn a_failed_refresh_does_not_repeat_for_a_leftover_row() {
+        let (_directory, mut actor, _replies) = actor("One").await;
+        actor.store.create_task(draft("Two"), None).await.unwrap();
+        let (one, two) = (task_id(&actor, "One"), task_id(&actor, "Two"));
+        run(&mut actor, Command::ShowView(TaskQuery::Todo)).await;
+        run(&mut actor, Command::LoadDetail(one.clone())).await;
+        run(&mut actor, Command::SetStatus(one, TaskStatus::Active)).await;
+        run(&mut actor, Command::LoadDetail(two)).await;
+        assert!(actor.left_a_row());
+        actor.store.fail_next_refresh();
+        actor.outside_change().await;
+        assert!(!actor.left_a_row());
+    }
+
+    /// Grouping rearranges the loaded rows, so a leftover one is still there.
+    #[tokio::test]
+    async fn regrouping_does_not_forget_a_leftover_row() {
+        let (_directory, mut actor, _replies) = actor("One").await;
+        actor.store.create_task(draft("Two"), None).await.unwrap();
+        let (one, two) = (task_id(&actor, "One"), task_id(&actor, "Two"));
+        run(&mut actor, Command::ShowView(TaskQuery::Todo)).await;
+        run(&mut actor, Command::LoadDetail(one.clone())).await;
+        run(&mut actor, Command::SetStatus(one, TaskStatus::Active)).await;
+        let group = actor.arrange.group;
+        run(&mut actor, Command::SetGroup(group)).await;
+        run(&mut actor, Command::LoadDetail(two)).await;
+        assert!(lists_title(&actor, "One") && actor.left_a_row());
+    }
+
+    /// A failed load after several writes says they stand, then tries again.
+    #[tokio::test]
+    async fn writes_stand_when_their_one_load_fails() {
+        let (_directory, mut actor, mut replies) = actor("One").await;
+        actor.watch_outside_writes().await;
+        let id = task_id(&actor, "One");
+        bodies(&mut replies);
+        actor.store.fail_next_refresh();
+        let command = Command::SetSchedule {
+            id: id.clone(),
+            available_at: Some(Some("2031-04-01T00:00:00Z".to_string())),
+            due_on: Some(Some("2031-05-01".to_string())),
+        };
+        run(&mut actor, command).await;
+        let seen = bodies(&mut replies);
+        assert!(
+            matches!(seen[..], [ReplyBody::SavedRefreshFailed(_)]),
+            "{seen:?}"
+        );
+        assert!(actor.store.outside_writes().await.unwrap());
+        let item = actor.store.load_task_item(&id).await.unwrap().unwrap();
+        assert_eq!(item.task.due_on.as_deref(), Some("2031-05-01"));
+        assert!(item.task.available_at.is_some());
+    }
+
+    /// A view whose load fails leaves the one before it.
+    #[tokio::test]
+    async fn a_view_that_does_not_load_changes_nothing() {
+        let (_directory, mut actor, _replies) = actor("One").await;
+        run(&mut actor, Command::ShowView(TaskQuery::Open)).await;
+        run(&mut actor, Command::SetColumns(true)).await;
+        let before = actor.store.view_state.clone();
+        actor.store.fail_next_refresh();
+        run(&mut actor, Command::ShowDue).await;
+        assert_eq!(actor.store.view_state, before);
+        actor.outside_change().await;
+        assert!(lists_title(&actor, "One"));
     }
 
     /// A second connection to the actor's database, as another process has.

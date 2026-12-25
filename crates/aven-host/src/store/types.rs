@@ -50,7 +50,7 @@ pub fn mutation_committed(error: &anyhow::Error) -> bool {
     error.downcast_ref::<MutationCommittedError>().is_some()
 }
 
-pub(super) fn committed_mutation_error(source: anyhow::Error) -> anyhow::Error {
+pub fn committed_mutation_error(source: anyhow::Error) -> anyhow::Error {
     MutationCommittedError { source }.into()
 }
 

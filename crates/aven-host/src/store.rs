@@ -54,7 +54,7 @@ pub use types::{
     SelectionRestore, SidebarEntry, SidebarEntryTarget, SidebarSection, TaskFilterModifiers,
     TaskLayout, TaskListRenderMode, TaskOrder, TaskProjection, TaskProjectionOrigin, TaskQuery,
     TaskScope, TaskScopeTarget, TaskViewState, TuiDatabaseStats, TuiSyncStatus, UndoPresentation,
-    mutation_committed,
+    committed_mutation_error, mutation_committed,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use types::{DatabaseStatsPriorityCounts, DatabaseStatsStatusCounts};
@@ -99,6 +99,8 @@ pub struct TuiStore {
     /// The database's commit version that the projection covers, while outside
     /// writes are watched.
     covered_commits: Option<i64>,
+    /// Set while loads are held; see [`TuiStore::hold_loads`].
+    held: Option<HeldLoad>,
     /// How many projections were loaded.
     #[cfg(any(test, feature = "test-support"))]
     pub loads: usize,
@@ -106,6 +108,13 @@ pub struct TuiStore {
     fail_next_refresh: Option<RefreshFailureStage>,
     #[cfg(any(test, feature = "test-support"))]
     pub _test_database_dir: Option<std::sync::Arc<tempfile::TempDir>>,
+}
+
+/// A load put off until several steps are done.
+struct HeldLoad {
+    /// The view the loaded projection shows.
+    view_state: TaskViewState,
+    wanted: bool,
 }
 
 #[derive(Default)]
@@ -274,6 +283,7 @@ impl TuiStore {
             refresh_health: RefreshHealth::Healthy,
             deleted_active_workspace: None,
             covered_commits: None,
+            held: None,
             #[cfg(any(test, feature = "test-support"))]
             loads: 0,
             #[cfg(any(test, feature = "test-support"))]
@@ -581,12 +591,56 @@ impl TuiStore {
         Ok(self.covered_commits.replace(version) != Some(version))
     }
 
+    /// Makes [`TuiStore::outside_writes`] report true once, for a write whose
+    /// result never reached the screen.
+    pub fn forget_covered_writes(&mut self) {
+        self.covered_commits = None;
+    }
+
+    /// Puts off projection loads until [`TuiStore::release_loads`], so steps
+    /// that each ask for one share it. Until then the view state is what the
+    /// steps set while the rows are still the old ones. Returns false when
+    /// loads are held already.
+    pub fn hold_loads(&mut self) -> bool {
+        if self.held.is_some() {
+            return false;
+        }
+        self.held = Some(HeldLoad {
+            view_state: self.view_state.clone(),
+            wanted: false,
+        });
+        true
+    }
+
+    /// Loads once if a load was asked for while they were held. A failed load
+    /// leaves the view as it was before.
+    pub async fn release_loads(&mut self) -> Result<()> {
+        let Some(held) = self.held.take().filter(|held| held.wanted) else {
+            return Ok(());
+        };
+        let wanted = std::mem::replace(&mut self.projection.view_state, held.view_state);
+        self.refresh_with_view_state(wanted, None).await?;
+        Ok(())
+    }
+
     pub(super) async fn refresh_replacement(
         &mut self,
         restore: &SelectionRestore,
         view_state: Option<TaskViewState>,
         active_workspace: Option<Workspace>,
     ) -> Result<ScopeRefreshResult> {
+        if let Some(held) = &mut self.held
+            && active_workspace.is_none()
+        {
+            held.wanted = true;
+            if let Some(view_state) = view_state {
+                self.projection.view_state = view_state;
+            }
+            return Ok(ScopeRefreshResult {
+                selected: None,
+                fallback_scope: None,
+            });
+        }
         let active_workspace = active_workspace.unwrap_or_else(|| self.active_workspace.clone());
         let view_state = view_state.unwrap_or_else(|| self.view_state.clone());
         let recurrence_detail_id = self
