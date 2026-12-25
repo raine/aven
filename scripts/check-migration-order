@@ -5,7 +5,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
 migrations_dir="$repo_root/crates/aven-core/migrations"
 migrations_relative="crates/aven-core/migrations"
-target_ref="${WM_TARGET_BRANCH:-main}"
+target_ref="${CHASM_TARGET_BRANCH:-${WM_TARGET_BRANCH:-main}}"
 
 error() {
   printf 'error: %s\n' "$*" >&2

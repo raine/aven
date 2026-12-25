@@ -9,6 +9,8 @@ excludes = ["history", ".env"]
 argv = ["checkle", "run"]
 remote_argv = ["bash", "-ec", '''
 mkdir -- .rroute-rust-logs
+# Tests infer their project from Git, which the uploaded copy doesn't have.
+[ -e .git ] || git init -q
 if [[ $1 == static-analysis ]]; then
     cargo-deny --version
     cargo-machete --version

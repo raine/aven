@@ -58,11 +58,22 @@ migration-new name:
 # Run formatting, dependency and migration checks on demand
 pre-commit: check-fast-readonly migration-order
 
-# Run SQLx validation deferred until workmux merge
-pre-merge: sqlx-check-if-needed
+# Run what a merge needs: lints and tests with the desktop app, and SQLx validation
+pre-merge: migration-order sqlx-check-if-needed _merge-checks
+
+# On the Linux worker only: the Mac can't take the load, so fail if it is away
+[private]
+_merge-checks:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -z ${RROUTE_SIDE:-} ]]; then
+        export RROUTE=1 RROUTE_HOST="${RROUTE_HOST:-cachy-remote}"
+        export RROUTE_WAKE_RELAY="${RROUTE_WAKE_RELAY:-wake-relay}"
+    fi
+    exec just _portable-check checkle merge
 
 # Run every check, including tests and deferred SQLx validation
-check-full: check test pre-merge
+check-full: check test sqlx-check-if-needed
 
 # Configure Git to use the repository hooks
 install-hooks:

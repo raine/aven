@@ -3,7 +3,7 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
-target_ref="${WM_TARGET_BRANCH:-main}"
+target_ref="${CHASM_TARGET_BRANCH:-${WM_TARGET_BRANCH:-main}}"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/aven-sqlx-check.XXXXXX")"
 trap 'rm -rf "$tmp_dir"' EXIT
 

@@ -37,7 +37,7 @@ output_file="$tmp_dir/output.log"
 run_gate() {
   : >"$log_file"
   (cd "$fixture" && PATH="$tmp_dir/bin:$PATH" \
-    AVEN_TEST_JUST_LOG="$log_file" WM_TARGET_BRANCH=main \
+    AVEN_TEST_JUST_LOG="$log_file" CHASM_TARGET_BRANCH=main \
     scripts/sqlx-check-if-needed) >"$output_file" 2>&1
 }
 assert_skip() {
@@ -113,7 +113,7 @@ reset_fixture
 
 : >"$log_file"
 if (cd "$fixture" && PATH="$tmp_dir/bin:$PATH" \
-  AVEN_TEST_JUST_LOG="$log_file" WM_TARGET_BRANCH=missing \
+  AVEN_TEST_JUST_LOG="$log_file" CHASM_TARGET_BRANCH=missing \
   scripts/sqlx-check-if-needed) >"$output_file" 2>&1; then
   :
 else

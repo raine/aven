@@ -1,0 +1,27 @@
+worktree:
+  files:
+    copy:
+    - .envrc
+    symlink:
+    - AGENTS.md
+    - .env
+    - history
+  hooks:
+    post_create:
+    - |
+      set -euo pipefail
+      direnv allow
+      src="${AVEN_DB:-$HOME/.local/state/aven/db.sqlite}"
+      dest="$CHASM_WORKTREE/.aven/db.sqlite"
+      env_file="$CHASM_WORKTREE/.aven/worktree.env"
+      envrc="$CHASM_WORKTREE/.envrc"
+      source_line="source_env_if_exists .aven/worktree.env"
+      mkdir -p "$(dirname "$dest")"
+      if [ ! -e "$dest" ] && [ -e "$src" ]; then
+        sqlite3 "$src" ".backup '$dest'"
+      fi
+      printf "export AVEN_DEV_DB=%q\nexport AVEN_SYNC_DISABLED=1\n" "$dest" > "$env_file"
+      grep -Fqx "$source_line" "$envrc" || printf "\n%s\n" "$source_line" >> "$envrc"
+      direnv allow "$CHASM_WORKTREE" >/dev/null 2>&1 || true
+    pre_merge:
+    - just pre-merge

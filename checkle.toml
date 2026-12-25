@@ -8,6 +8,17 @@ name = "clippy"
 mode = "cargo"
 command = ["cargo", "clippy", "--message-format=json", "--target-dir", "target/clippy", "--all-targets", "--", "-D", "warnings", "-D", "clippy::all"]
 
+# The app isn't a default member, so `clippy` and `test` leave it out.
+[[check]]
+name = "clippy-desktop"
+mode = "cargo"
+command = ["cargo", "clippy", "--message-format=json", "--target-dir", "target/clippy", "--locked", "-p", "aven", "-p", "aven-desktop", "--features", "aven/desktop", "--all-targets", "--", "-D", "warnings", "-D", "clippy::all"]
+
+[[check]]
+name = "test-desktop"
+mode = "nextest"
+command = ["env", "SQLX_OFFLINE=true", "cargo", "nextest", "run", "--target-dir", "target/test", "-p", "aven-desktop", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
+
 [[check]]
 name = "test"
 mode = "nextest"
@@ -25,6 +36,10 @@ checks = ["format-check", "clippy", "test", "doc-test", "cargo-machete"]
 [[group]]
 name = "fast-readonly"
 checks = ["format-check", "cargo-machete"]
+
+[[group]]
+name = "merge"
+checks = ["format-check", "cargo-machete", "clippy", "clippy-desktop", "test", "test-desktop"]
 
 [[group]]
 name = "tests"
