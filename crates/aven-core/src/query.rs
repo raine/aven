@@ -22,6 +22,7 @@ mod search;
 mod sidebar;
 mod sorting;
 mod sync_history;
+mod task_names;
 mod tasks;
 #[cfg(test)]
 mod test_support;
@@ -53,6 +54,7 @@ pub(crate) use search::{
 pub(crate) use sidebar::sidebar_counts_for_scope_in_workspace;
 pub use sync_history::SyncHistoryStats;
 pub(crate) use sync_history::sync_history_stats;
+pub use task_names::TaskName;
 pub use tasks::TaskListRead;
 pub(crate) use tasks::{
     list_bulk_update_task_items_in_workspace, list_task_items_in_workspace,
@@ -474,6 +476,19 @@ impl Database {
     ) -> Result<Vec<TaskListItem>> {
         let mut conn = self.acquire_reader().await?;
         tasks::read_task_items(&mut conn, workspace_id, read, display_refs).await
+    }
+
+    /// The tasks of [`Self::list_task_summary_items_from_current_projection`]
+    /// without filters, with only what names them.
+    #[doc(hidden)]
+    pub async fn list_task_names_from_current_projection(
+        &self,
+        workspace_id: &WorkspaceId,
+        sort: TaskSort,
+        direction: SortDirection,
+    ) -> Result<Vec<TaskName>> {
+        let mut conn = self.acquire_reader().await?;
+        task_names::list_task_names_in_workspace(&mut conn, workspace_id, sort, direction).await
     }
 
     pub async fn sidebar_counts_for_scope(

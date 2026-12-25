@@ -250,33 +250,35 @@ async fn open_store_in_view(
 }
 
 async fn catalog(database: &Database, workspace: &WorkspaceId) -> Result<Vec<CatalogTask>> {
-    let items = database
-        .list_task_summary_items_from_current_projection(
-            workspace,
-            TaskFilters::default(),
-            TaskQueryMode::Flat,
-            TaskSort::Updated,
-            SortDirection::Desc,
-            None,
-        )
+    let names = database
+        .list_task_names_from_current_projection(workspace, TaskSort::Updated, SortDirection::Desc)
         .await?;
-    Ok(items
-        .iter()
-        .map(|item| CatalogTask {
-            id: item.task.id.clone(),
-            reference: item.display_ref.clone(),
-            project: item
+    Ok(names
+        .into_iter()
+        .map(|task| CatalogTask {
+            project: task
                 .display_ref
                 .split('-')
                 .next()
                 .unwrap_or_default()
                 .to_string(),
-            project_key: item.task.project_key.clone(),
-            title: item.task.title.clone(),
-            status: item.task.status,
-            is_epic: item.task.is_epic,
+            id: task.id,
+            reference: task.display_ref,
+            project_key: task.project_key,
+            title: task.title,
+            status: task.status,
+            is_epic: task.is_epic,
         })
         .collect())
+}
+
+/// The newest read of the open database's catalog.
+struct CatalogRead {
+    workspace: WorkspaceId,
+    /// The database's commit version from before the read, when it is watched.
+    commits: Option<i64>,
+    task: JoinHandle<()>,
+    failed: Arc<AtomicBool>,
 }
 
 /// How many saving launcher jobs run their agent at once. More wait.
@@ -325,6 +327,7 @@ struct Actor {
     /// Add Task's agent jobs started on the open database, whose tasks may
     /// still be created here, with the key of the workspace each read for.
     fills: HashMap<u64, String>,
+    catalog: Option<CatalogRead>,
     /// Whether the open database still waits for the welcome.
     welcome: bool,
     /// Desktop's executable, when this app keeps the agent in line with the
@@ -414,6 +417,7 @@ impl Actor {
             launch_turns: Arc::new(Semaphore::new(LAUNCH_TURNS)),
             launch_reviews: HashMap::new(),
             fills: HashMap::new(),
+            catalog: None,
             welcome: false,
             agent_app: None,
             agent_turn: Arc::new(tokio::sync::Mutex::new(())),
@@ -788,6 +792,9 @@ impl Actor {
         if let Some(task) = self.invitation.take() {
             task.abort();
         }
+        if let Some(read) = self.catalog.take() {
+            read.task.abort();
+        }
         let previous = (self.database.clone(), self.store.tasks.len());
         self.store.database().close().await;
         self.store = store;
@@ -889,18 +896,55 @@ impl Actor {
         Ok(items.into_iter().map(|item| item.task.id).collect())
     }
 
-    /// Reads off the actor, because the read covers every task and commands
-    /// should not queue behind it.
-    fn send_catalog(&self) {
+    /// Sends the catalog unless the newest read still holds: only a commit or
+    /// another workspace changes it. Reads off the actor, because the read
+    /// covers every task and commands should not queue behind it.
+    async fn send_catalog(&mut self) {
         let database = self.store.database();
         let workspace = self.store.active_workspace.id.clone();
+        // Before the read, so a commit during it causes another.
+        let commits = database.commit_version().await.ok().flatten();
+        if let Some(read) = &self.catalog
+            && commits.is_some()
+            && read.commits == commits
+            && read.workspace == workspace
+            && !read.failed.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        // An older catalog must not arrive after this one. Stopped out here,
+        // because the new task may itself be stopped before it starts.
+        let previous = self.catalog.take().map(|read| read.task);
+        if let Some(previous) = &previous {
+            previous.abort();
+        }
+        let failed = Arc::new(AtomicBool::new(false));
         let replies = self.replies.clone();
         let request = self.handled;
-        tokio::spawn(async move {
-            if let Ok(catalog) = catalog(&database, &workspace).await {
-                let body = ReplyBody::Catalog(catalog);
-                let _ = replies.send(Reply { request, body });
+        let task = tokio::spawn({
+            let workspace = workspace.clone();
+            let failed = failed.clone();
+            async move {
+                if let Some(previous) = previous {
+                    let _ = previous.await;
+                }
+                match catalog(&database, &workspace).await {
+                    Ok(catalog) => {
+                        let body = ReplyBody::Catalog(catalog);
+                        let _ = replies.send(Reply { request, body });
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "could not read the task catalog");
+                        failed.store(true, Ordering::SeqCst);
+                    }
+                }
             }
+        });
+        self.catalog = Some(CatalogRead {
+            workspace,
+            commits,
+            task,
+            failed,
         });
     }
 
@@ -919,7 +963,7 @@ impl Actor {
             list.fields = fields.into_iter().map(|field| field.key).collect();
         }
         self.send(ReplyBody::List(Box::new(list)));
-        self.send_catalog();
+        self.send_catalog().await;
     }
 
     /// A desktop launch has no directory to infer a project from, so a new task
@@ -3761,6 +3805,95 @@ mod tests {
             row.activity.last(),
             Some(&("Created from CLI".to_string(), "10d ago".to_string()))
         );
+    }
+
+    /// Every catalog sent until the newest read is done.
+    async fn catalogs(
+        actor: &Actor,
+        replies: &mut mpsc::UnboundedReceiver<Reply>,
+    ) -> Vec<Vec<CatalogTask>> {
+        let read = &actor.catalog.as_ref().expect("a list was sent").task;
+        while !read.is_finished() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        bodies(replies)
+            .into_iter()
+            .filter_map(|body| match body {
+                ReplyBody::Catalog(catalog) => Some(catalog),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_catalog_is_read_again_only_for_a_commit_or_another_workspace() {
+        let (_directory, mut actor, mut replies) = actor("Keep").await;
+        actor.watch_outside_writes().await;
+        let titles = |catalog: &Vec<CatalogTask>| -> Vec<String> {
+            catalog.iter().map(|task| task.title.clone()).collect()
+        };
+        actor.send_list().await;
+        let first = catalogs(&actor, &mut replies).await;
+        assert_eq!(first.iter().map(titles).collect::<Vec<_>>(), [["Keep"]]);
+
+        for command in [
+            Command::ShowView(TaskQuery::Done),
+            Command::ShowView(TaskQuery::Queue),
+            Command::Refresh,
+        ] {
+            run(&mut actor, command).await;
+            assert!(catalogs(&actor, &mut replies).await.is_empty());
+        }
+
+        let id = task_id(&actor, "Keep");
+        run(&mut actor, Command::SetTitle(id, "Renamed".to_string())).await;
+        let renamed = catalogs(&actor, &mut replies).await;
+        assert_eq!(titles(renamed.last().unwrap()), ["Renamed"]);
+
+        // A commit this process did not make.
+        let mut outside = SqliteConnectOptions::new()
+            .filename(&actor.database)
+            .connect()
+            .await
+            .unwrap();
+        sqlx::query("UPDATE tasks SET title = 'Outside'")
+            .execute(&mut outside)
+            .await
+            .unwrap();
+        run(&mut actor, Command::Refresh).await;
+        let outside = catalogs(&actor, &mut replies).await;
+        assert_eq!(titles(outside.last().unwrap()), ["Outside"]);
+
+        actor
+            .store
+            .database()
+            .create_workspace("Side")
+            .await
+            .unwrap();
+        run(&mut actor, Command::Refresh).await;
+        catalogs(&actor, &mut replies).await;
+        run(&mut actor, Command::SwitchWorkspace("side".to_string())).await;
+        let side = catalogs(&actor, &mut replies).await;
+        assert!(side.last().unwrap().is_empty());
+        run(&mut actor, Command::SwitchWorkspace("default".to_string())).await;
+        let back = catalogs(&actor, &mut replies).await;
+        assert_eq!(titles(back.last().unwrap()), ["Outside"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_catalog_read_is_tried_again() {
+        let (_directory, mut actor, mut replies) = actor("Keep").await;
+        actor.watch_outside_writes().await;
+        actor.send_list().await;
+        catalogs(&actor, &mut replies).await;
+        actor
+            .catalog
+            .as_ref()
+            .unwrap()
+            .failed
+            .store(true, Ordering::SeqCst);
+        actor.send_list().await;
+        assert_eq!(catalogs(&actor, &mut replies).await.len(), 1);
     }
 
     /// The list must read as it does from a store that loads everything.

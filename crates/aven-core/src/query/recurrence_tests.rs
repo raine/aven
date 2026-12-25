@@ -4,7 +4,8 @@ use sqlx::Connection;
 use super::*;
 use crate::operations::{CreateRecurrenceSeriesParams, RecurrenceSeriesDraft};
 use crate::query::{
-    SearchMatchedField, SortDirection, TaskFilters, TaskQueryMode, TaskSearchQuery, TaskSort,
+    SearchMatchedField, SortDirection, TaskFilters, TaskName, TaskQueryMode, TaskSearchQuery,
+    TaskSort,
 };
 use crate::recurrence::{
     RecurrenceDuePolicy, RecurrenceOutcome, RecurrenceRule, RecurrenceSchedule, TimeZoneId,
@@ -959,6 +960,104 @@ async fn base_projection_groups_terminal_occurrences_before_limits() {
     )
     .await;
     assert_eq!(expanded.len(), 2);
+}
+
+#[tokio::test]
+async fn task_names_are_those_of_an_unfiltered_list() {
+    let (_temp, database, workspace) = setup().await;
+    let daily = create(&database, &workspace, "Daily", 20).await;
+    for day in [20, 21] {
+        let open = list(
+            &database,
+            &workspace,
+            TaskFilters {
+                hide_done: true,
+                ..TaskFilters::default()
+            },
+            TaskQueryMode::Flat,
+        )
+        .await;
+        resolve_at(
+            &database,
+            &workspace,
+            &open[0].task.id,
+            RecurrenceOutcome::Completed,
+            at(day, 13),
+        )
+        .await;
+        database
+            .reconcile_recurrence_series(&workspace, &daily.series.id, at(day + 1, 12))
+            .await
+            .unwrap();
+    }
+    let paused = create(&database, &workspace, "Paused", 20).await;
+    database
+        .pause_recurrence_series(&workspace, &paused.series.id)
+        .await
+        .unwrap();
+    let mut conn = database.acquire_writer().await.unwrap();
+    // Ids that share a prefix need longer refs, and equal times need a tie rule.
+    for (id, status, deleted, is_epic) in [
+        ("AAAAAAAAAAAAAAAA", "todo", 0, 0),
+        ("AAAAAAAAAAAAAAAB", "done", 0, 0),
+        ("AAAAAAAAAAAAAAAC", "canceled", 0, 1),
+        ("AAAAAAAAAAAAAAAD", "todo", 1, 0),
+    ] {
+        sqlx::query(
+            "INSERT INTO tasks
+                 (workspace_id, id, title, description, project_id, status, priority,
+                  created_at, updated_at, deleted, is_epic)
+             SELECT workspace_id, ?, ?, '', project_id, ?, 'none',
+                    '2026-07-21T00:00:00Z', '2026-07-21T00:00:00Z', ?, ?
+             FROM tasks WHERE id = ?",
+        )
+        .bind(id)
+        .bind(format!("Task {id}"))
+        .bind(status)
+        .bind(deleted)
+        .bind(is_epic)
+        .bind(&daily.task.id)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    }
+    drop(conn);
+
+    for (sort, direction) in [
+        (TaskSort::Updated, SortDirection::Desc),
+        (TaskSort::Title, SortDirection::Asc),
+    ] {
+        let listed = database
+            .list_task_summary_items_from_current_projection(
+                &workspace.id,
+                TaskFilters::default(),
+                TaskQueryMode::Flat,
+                sort,
+                direction,
+                None,
+            )
+            .await
+            .unwrap();
+        let expected = listed
+            .into_iter()
+            .map(|item| TaskName {
+                id: item.task.id,
+                display_ref: item.display_ref,
+                project_key: item.task.project_key,
+                title: item.task.title,
+                status: item.task.status,
+                is_epic: item.task.is_epic,
+            })
+            .collect::<Vec<_>>();
+        let names = database
+            .list_task_names_from_current_projection(&workspace.id, sort, direction)
+            .await
+            .unwrap();
+        assert_eq!(names, expected);
+        // Three of its own, and of the daily task the open occurrence and one
+        // for the two that are done.
+        assert_eq!(names.len(), 5, "{names:?}");
+    }
 }
 
 #[tokio::test]
