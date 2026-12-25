@@ -398,6 +398,8 @@ impl TuiStore {
                     &self.active_workspace.id,
                     crate::query::TaskFilters {
                         include_deleted: true,
+                        // Every task asked for, not one per series.
+                        expand_recurring: true,
                         task_ids: crate::query::TaskIdFilter::Only(missing),
                         ..crate::query::TaskFilters::default()
                     },

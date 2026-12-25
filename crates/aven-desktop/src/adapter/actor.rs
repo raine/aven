@@ -4388,6 +4388,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_epic_lists_every_finished_occurrence_of_a_recurring_child() {
+        let (_directory, mut actor, mut replies) = actor("Loose").await;
+        let epic = TaskDraft {
+            is_epic: true,
+            ..draft("Garden")
+        };
+        actor.store.create_task(epic, None).await.unwrap();
+        let epic = task_id(&actor, "Garden");
+        let task = new_task("Water plants", "every day");
+        run(&mut actor, Command::Create(Box::new(task))).await;
+        let pool = aven_core::test_support::pool(&actor.store.database());
+        for _ in 0..3 {
+            let open: String = sqlx::query_scalar(
+                "SELECT id FROM tasks WHERE title = 'Water plants' AND status != 'done'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let open: TaskId = open.parse().unwrap();
+            run(&mut actor, Command::AddChild(epic.clone(), open.clone())).await;
+            run(&mut actor, Command::SetStatus(open, TaskStatus::Done)).await;
+        }
+        bodies(&mut replies);
+        let item = actor.store.load_task_item(&epic).await.unwrap().unwrap();
+        let linked: Vec<TaskId> = (item.epic_children.iter())
+            .map(|link| link.task_id.clone())
+            .collect();
+        assert_eq!(linked.len(), 3);
+
+        run(&mut actor, Command::Peek(epic)).await;
+        let children = detail_in(bodies(&mut replies)).children;
+        let shown: Vec<TaskId> = (children.iter())
+            .map(|child| child.link.id.clone())
+            .collect();
+        assert_eq!(shown, linked);
+    }
+
+    #[tokio::test]
     async fn resolving_a_conflict_writes_one_field_with_the_chosen_value() {
         let (_directory, mut actor, mut replies) = actor("Stored").await;
         let id = task_id(&actor, "Stored");
