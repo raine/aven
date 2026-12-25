@@ -818,6 +818,7 @@ dependencies = [
  "chrono-tz",
  "clap",
  "core-foundation",
+ "crc32fast",
  "dirs",
  "getrandom 0.4.3",
  "hex",

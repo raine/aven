@@ -29,7 +29,11 @@ pub fn cached_preview_path(blob_dir: &Path, source_hash: &str) -> Result<PathBuf
 pub async fn ensure_preview(blob_dir: &Path, source_hash: &str) -> Result<PathBuf> {
     let blob_dir = blob_dir.to_path_buf();
     let source_hash = source_hash.to_string();
-    blocking::run_preview(move || ensure_preview_blocking(&blob_dir, &source_hash)).await
+    blocking::run_preview(move || {
+        preview_blocking(&blob_dir, &source_hash)?;
+        cached_preview_path(&blob_dir, &source_hash)
+    })
+    .await
 }
 
 pub async fn load_preview_png(
@@ -40,18 +44,18 @@ pub async fn load_preview_png(
     let blob_dir = blob_dir.to_path_buf();
     let source_hash = source_hash.to_string();
     blocking::run_preview(move || {
-        let path = ensure_preview_blocking(&blob_dir, &source_hash)?;
-        let bytes = read_validated_preview(&path)?;
+        let bytes = preview_blocking(&blob_dir, &source_hash)?;
         crate::attachments::lifecycle::prune_preview_cache(&blob_dir, preview_quota_bytes)?;
         Ok(bytes)
     })
     .await
 }
 
-fn ensure_preview_blocking(blob_dir: &Path, source_hash: &str) -> Result<PathBuf> {
+/// The cached preview, built first when it is missing or damaged.
+fn preview_blocking(blob_dir: &Path, source_hash: &str) -> Result<Vec<u8>> {
     let preview = cached_preview_path(blob_dir, source_hash)?;
-    if preview.exists() && validate_cached_preview(&preview).is_ok() {
-        return Ok(preview);
+    if let Ok(bytes) = read_cached_preview(&preview) {
+        return Ok(bytes);
     }
 
     let source = object_path(blob_dir, source_hash)?;
@@ -93,28 +97,57 @@ fn ensure_preview_blocking(blob_dir: &Path, source_hash: &str) -> Result<PathBuf
     temp.persist(&preview)
         .map_err(|error| error.error)
         .context("could not replace attachment preview")?;
-    Ok(preview)
+    Ok(validated.bytes)
 }
 
-fn validate_cached_preview(path: &Path) -> Result<()> {
-    read_validated_preview(path).map(|_| ())
-}
-
-fn read_validated_preview(path: &Path) -> Result<Vec<u8>> {
+/// Reads a cached preview if it is as it was written. Builds decode what they
+/// write, so the checksums in the file are enough here and pixels stay encoded.
+fn read_cached_preview(path: &Path) -> Result<Vec<u8>> {
     let bytes = fs::read(path)?;
     if bytes.len() > MAX_PREVIEW_BYTES {
         bail!("error attachment-preview-byte-limit");
     }
-    let validated = validate_image_blocking(bytes, Some("image/png"))?;
-    let width = u64::try_from(validated.facts.width).unwrap_or(u64::MAX);
-    let height = u64::try_from(validated.facts.height).unwrap_or(u64::MAX);
-    if width > u64::from(PREVIEW_LONG_EDGE)
-        || height > u64::from(PREVIEW_LONG_EDGE)
-        || width.saturating_mul(height) > MAX_PREVIEW_PIXELS
+    let (width, height) =
+        intact_png_dimensions(&bytes).context("error attachment-preview-damaged")?;
+    if width == 0
+        || height == 0
+        || width > PREVIEW_LONG_EDGE
+        || height > PREVIEW_LONG_EDGE
+        || u64::from(width) * u64::from(height) > MAX_PREVIEW_PIXELS
     {
         bail!("error attachment-preview-dimension-limit");
     }
-    Ok(validated.bytes)
+    Ok(bytes)
+}
+
+/// The size of a PNG whose chunks all match their checksums and end the file
+/// with `IEND`.
+fn intact_png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut rest = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
+    let mut dimensions = None;
+    let mut has_pixels = false;
+    loop {
+        let (length, after) = rest.split_first_chunk::<4>()?;
+        let length = usize::try_from(u32::from_be_bytes(*length)).ok()?;
+        let (checked, after) = after.split_at_checked(length.checked_add(4)?)?;
+        let (checksum, after) = after.split_first_chunk::<4>()?;
+        if crc32fast::hash(checked) != u32::from_be_bytes(*checksum) {
+            return None;
+        }
+        let (kind, data) = checked.split_first_chunk::<4>()?;
+        match (kind, dimensions) {
+            (b"IHDR", None) => {
+                let (width, data) = data.split_first_chunk::<4>()?;
+                let (height, _) = data.split_first_chunk::<4>()?;
+                dimensions = Some((u32::from_be_bytes(*width), u32::from_be_bytes(*height)));
+            }
+            (b"IHDR", Some(_)) | (_, None) => return None,
+            (b"IDAT", _) => has_pixels = true,
+            (b"IEND", _) => return dimensions.filter(|_| has_pixels && after.is_empty()),
+            _ => {}
+        }
+        rest = after;
+    }
 }
 
 fn preview_dimensions(width: u32, height: u32) -> (u32, u32) {
@@ -179,6 +212,57 @@ mod tests {
         fs::write(&first, b"partial preview").unwrap();
         let regenerated = ensure_preview(temp.path(), &hash).await.unwrap();
         assert_eq!(first_bytes, fs::read(regenerated).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_damaged_cached_preview_is_built_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let source_image = RgbaImage::from_fn(300, 200, |x, y| {
+            image::Rgba([(x * 7 + y) as u8, (y * 5) as u8, (x ^ y) as u8, 255])
+        });
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(source_image)
+            .write_to(&mut bytes, ImageFormat::Png)
+            .unwrap();
+        let bytes = bytes.into_inner();
+        let hash = sha256_hex(&bytes);
+        let source = object_path(temp.path(), &hash).unwrap();
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, bytes).unwrap();
+        let cached = ensure_preview(temp.path(), &hash).await.unwrap();
+        let intact = fs::read(&cached).unwrap();
+
+        let flipped = |at: usize| {
+            let mut bytes = intact.clone();
+            bytes[at] ^= 1;
+            bytes
+        };
+        let mut damaged = vec![
+            Vec::new(),
+            intact[..intact.len() / 2].to_vec(),
+            // Without the closing `IEND` chunk.
+            intact[..intact.len() - 12].to_vec(),
+            [&intact[..], b"more"].concat(),
+            // Signature, header and closing chunk without pixels.
+            [&intact[..33], &intact[intact.len() - 12..]].concat(),
+            // Intact, but larger than a preview may be.
+            png(PREVIEW_LONG_EDGE + 1, 1),
+        ];
+        let step = (intact.len() / 40).max(1);
+        damaged.extend((0..40).chain((40..intact.len()).step_by(step)).map(flipped));
+        for bytes in damaged {
+            fs::write(&cached, bytes).unwrap();
+            let loaded = load_preview_png(temp.path(), &hash, u64::MAX)
+                .await
+                .unwrap();
+            assert!(loaded == intact);
+            assert!(fs::read(&cached).unwrap() == intact);
+        }
+
+        // An intact file is used as it is, without its source.
+        fs::remove_file(source).unwrap();
+        let loaded = load_preview_png(temp.path(), &hash, u64::MAX).await;
+        assert!(loaded.unwrap() == intact);
     }
 
     #[tokio::test]
