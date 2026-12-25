@@ -694,6 +694,9 @@ pub struct TuiSyncStatus {
     /// The associated sync server, once setup or joining has recorded it.
     pub server: Option<String>,
     pub invitation: Option<crate::sync::encrypted::InvitationStatus>,
+    /// A sync operation kept the server, devices and invitation from being
+    /// read, so they may be out of date.
+    pub association_unread: bool,
     /// Time of the latest server authentication refusal, cleared by a successful sync.
     pub access_refused_at: Option<String>,
     /// Time the server reported this sync's vault deleted, cleared by reset or
@@ -720,6 +723,7 @@ impl Default for TuiSyncStatus {
             local_sequence: None,
             server: None,
             invitation: None,
+            association_unread: false,
             access_refused_at: None,
             vault_deleted_at: None,
         }

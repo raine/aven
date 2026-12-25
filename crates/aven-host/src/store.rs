@@ -30,7 +30,7 @@ use std::ops::DerefMut;
 use std::time::Instant;
 
 use anyhow::Result;
-use aven_core::db::Database;
+use aven_core::db::{CoveredCommits, Database};
 
 pub use crate::query::RecentActionItem;
 pub use attachments::AttachmentWorkerContext;
@@ -96,9 +96,8 @@ pub struct TuiStore {
     /// Name of an active workspace that a refresh found deleted and replaced
     /// with the default workspace, until the app reports it.
     deleted_active_workspace: Option<String>,
-    /// The database's commit version that the projection covers, while outside
-    /// writes are watched.
-    covered_commits: Option<i64>,
+    /// The commits the projection covers, while outside writes are watched.
+    covered_commits: Option<CoveredCommits>,
     /// Set while loads are held; see [`TuiStore::hold_loads`].
     held: Option<HeldLoad>,
     /// How many projections were loaded.
@@ -577,18 +576,17 @@ impl TuiStore {
     /// [`TuiStore::outside_writes`].
     pub async fn watch_outside_writes(&mut self) -> Result<()> {
         self.database.watch_commits().await?;
-        self.covered_commits = self.database.commit_version().await?;
+        let version = self.database.commit_version().await?;
+        self.covered_commits = version.map(CoveredCommits::at);
         Ok(())
     }
 
     /// Whether a commit landed that the loaded projection may lack. Commits
     /// made before a successful load began, such as this store's own, are
-    /// covered by it. Each commit is reported once.
+    /// covered by it, and so is a host's bookkeeping, which the clock's
+    /// refresh is soon enough for. Each commit is reported once.
     pub async fn outside_writes(&mut self) -> Result<bool> {
-        let Some(version) = self.database.commit_version().await? else {
-            return Ok(false);
-        };
-        Ok(self.covered_commits.replace(version) != Some(version))
+        self.database.lacks_commits(&mut self.covered_commits).await
     }
 
     /// Makes [`TuiStore::outside_writes`] report true once, for a write whose
@@ -658,7 +656,7 @@ impl TuiStore {
         candidate.sync_status = self.sync_status.clone();
         // Read before the load, so a commit landing during it still counts as
         // one the projection may lack.
-        let commits = self.database.commit_version().await.ok().flatten();
+        let commits = self.database.covered_commits().await.ok().flatten();
         #[cfg(any(test, feature = "test-support"))]
         {
             self.loads += 1;
@@ -690,8 +688,17 @@ impl TuiStore {
             self.deleted_active_workspace = Some(requested_workspace.name);
         }
         self.projection = candidate;
-        if commits.is_some() {
-            self.covered_commits = commits;
+        if let Some(mut commits) = commits {
+            self.database.confirm_covered(&mut commits).await;
+            if self.sync_status.association_unread {
+                // The sync operation that kept it unread may end with nothing
+                // but bookkeeping.
+                commits.count_bookkeeping();
+            }
+            self.covered_commits = Some(commits);
+        } else if let Some(earlier) = &mut self.covered_commits {
+            // They say nothing about what this load saw.
+            earlier.count_bookkeeping();
         }
         self.derived = DerivedTaskProjections::default();
         self.refresh_health = RefreshHealth::Healthy;

@@ -662,3 +662,267 @@ async fn unwatched_bookkeeping_queued_behind_a_writer_finishes() {
             .unwrap();
     }
 }
+
+/// Two connections to one database: the watching one and a host elsewhere
+/// that has been up for a while.
+async fn watched_with_host(path: &Path) -> (Database, Database) {
+    let database = Database::open(path).await.unwrap();
+    database.watch_commits().await.unwrap();
+    let host = Database::open(path).await.unwrap();
+    host.record_host_start(7, "daemon", "0.1.0", &["sync"], 1, None)
+        .await
+        .unwrap();
+    host.record_daemon_sync_round(1, None).await.unwrap();
+    host.record_background_sync(1).await.unwrap();
+    (database, host)
+}
+
+async fn keep_books(host: &Database, at: i64) {
+    host.record_host_heartbeat(7, at, Some(at)).await.unwrap();
+    host.record_host_round_started(7, at).await.unwrap();
+    host.record_host_round_finished(7, at).await.unwrap();
+    host.record_daemon_sync_round(at, None).await.unwrap();
+    host.record_background_sync(at).await.unwrap();
+}
+
+/// What a load that nothing interrupts covers.
+async fn cover(database: &Database) -> Option<CoveredCommits> {
+    let mut covered = database.covered_commits().await.unwrap().unwrap();
+    database.confirm_covered(&mut covered).await;
+    assert!(covered.tells_bookkeeping_apart());
+    Some(covered)
+}
+
+#[tokio::test]
+async fn another_hosts_bookkeeping_is_not_a_missed_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let (database, host) = watched_with_host(&temp.path().join("books.sqlite")).await;
+    let mut covered = cover(&database).await;
+    for at in 2..50 {
+        keep_books(&host, at).await;
+        assert!(!database.lacks_commits(&mut covered).await.unwrap(), "{at}");
+    }
+
+    for write in [
+        "failure",
+        "another failure",
+        "recovery",
+        "refusal",
+        "unknown key",
+        "removed key",
+        "capabilities",
+        "another host",
+    ] {
+        let mut covered = cover(&database).await;
+        write_something_visible(&host, write).await.unwrap();
+        host.record_host_heartbeat(7, 96, None).await.unwrap();
+        let mut lacks = async || database.lacks_commits(&mut covered).await.unwrap();
+        assert!(lacks().await, "{write}");
+        assert!(!lacks().await, "{write} counted twice");
+    }
+}
+
+async fn write_something_visible(host: &Database, write: &str) -> Result<()> {
+    match write {
+        "failure" => {
+            let error = Some(("network", "retry", 100));
+            host.record_daemon_sync_round(90, error).await?;
+        }
+        "another failure" => {
+            let error = Some(("server", "retry", 200));
+            host.record_daemon_sync_round(91, error).await?;
+        }
+        "recovery" => host.record_daemon_sync_round(92, None).await?,
+        "refusal" => {
+            host.record_sync_access_refusal().await?;
+        }
+        "unknown key" => {
+            let mut conn = host.acquire_writer().await?;
+            set_meta(&mut conn, "from a later version", "1").await?;
+        }
+        "removed key" => {
+            let mut conn = host.acquire_writer().await?;
+            sqlx::query("DELETE FROM meta WHERE key = 'sync_daemon_health'")
+                .execute(&mut *conn)
+                .await?;
+        }
+        "capabilities" => host.record_host_capabilities(7, &["reminders"]).await?,
+        "another host" => {
+            host.record_host_start(8, "mcp", "0.1.0", &[], 95, None)
+                .await?;
+        }
+        _ => unreachable!("{write}"),
+    }
+    Ok(())
+}
+
+/// Tables added later are covered too: each one here gets a row, alone, in
+/// one commit with a heartbeat, and between two of them.
+#[tokio::test]
+async fn a_row_in_any_other_table_is_a_missed_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let (database, host) = watched_with_host(&temp.path().join("tables.sqlite")).await;
+    let mut conn = host.acquire_writer().await.unwrap();
+    let triggers: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE type = 'trigger'")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    let mut setup = "PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;".to_string();
+    for trigger in triggers {
+        setup.push_str(&format!("DROP TRIGGER \"{trigger}\";"));
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(setup))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_list
+         WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%'
+           AND name NOT IN ('meta', 'local_host_status')
+         ORDER BY name",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    assert!(tables.len() > 30, "{tables:?}");
+
+    let heartbeat = "UPDATE local_host_status SET heartbeat_at = heartbeat_at + 1;";
+    for table in tables {
+        let columns: Vec<(String, String)> =
+            sqlx::query_as("SELECT name, type FROM pragma_table_xinfo(?) WHERE hidden = 0")
+                .bind(&table)
+                .fetch_all(&mut *conn)
+                .await
+                .unwrap();
+        let names: Vec<String> = columns.iter().map(|(n, _)| format!("\"{n}\"")).collect();
+        let row = |value: i64| {
+            let values: Vec<String> = (columns.iter())
+                .map(|(_, kind)| match kind.as_str() {
+                    "INTEGER" | "INT" | "BOOLEAN" => value.to_string(),
+                    "BLOB" => format!("x'{value}'"),
+                    _ => format!("'{value}'"),
+                })
+                .collect();
+            format!(
+                "INSERT INTO \"{table}\"({}) VALUES ({});",
+                names.join(","),
+                values.join(",")
+            )
+        };
+        let commits = [
+            row(9001),
+            format!("BEGIN; {heartbeat} {} {heartbeat} COMMIT;", row(9002)),
+            format!("{heartbeat} {} {heartbeat}", row(9003)),
+            format!("{heartbeat} DELETE FROM \"{table}\"; {heartbeat}"),
+        ];
+        for sql in commits {
+            let mut covered = cover(&database).await;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone()))
+                .execute(&mut *conn)
+                .await
+                .unwrap_or_else(|error| panic!("{sql}: {error}"));
+            assert!(database.lacks_commits(&mut covered).await.unwrap(), "{sql}");
+        }
+    }
+}
+
+/// A load may show what was committed while it ran, even if a later commit
+/// takes it back.
+#[tokio::test]
+async fn a_commit_during_a_load_makes_the_next_one_count() {
+    let temp = tempfile::tempdir().unwrap();
+    let (database, host) = watched_with_host(&temp.path().join("during.sqlite")).await;
+    let mut covered = database.covered_commits().await.unwrap().unwrap();
+    let error = Some(("network", "retry", 100));
+    host.record_daemon_sync_round(2, error).await.unwrap();
+    database.confirm_covered(&mut covered).await;
+    host.record_daemon_sync_round(3, None).await.unwrap();
+    assert!(database.lacks_commits(&mut Some(covered)).await.unwrap());
+
+    // Taken while the watching connection is busy, or never confirmed to
+    // have been free, nothing is known.
+    let mut covered = database.covered_commits().await.unwrap().unwrap();
+    let held = database.watch.lock().await;
+    database.confirm_covered(&mut covered).await;
+    assert!(database.covered_commits().await.unwrap().is_none());
+    drop(held);
+    keep_books(&host, 4).await;
+    assert!(database.lacks_commits(&mut Some(covered)).await.unwrap());
+}
+
+/// The log starts over once its content is in the database, and then says
+/// nothing about what was committed before.
+#[tokio::test]
+async fn a_restarted_log_counts_as_a_missed_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let (database, host) = watched_with_host(&temp.path().join("restart.sqlite")).await;
+    for mode in ["RESTART", "TRUNCATE"] {
+        // The frame reached now is passed again after the restart.
+        for later in [0, 60] {
+            let mut covered = cover(&database).await;
+            let mut conn = host.acquire_writer().await.unwrap();
+            set_meta(&mut conn, "lost", &format!("{mode} {later}"))
+                .await
+                .unwrap();
+            let (busy, _, _): (i64, i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "PRAGMA wal_checkpoint({mode})"
+            )))
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+            assert_eq!(busy, 0);
+            drop(conn);
+            for at in 0..=later {
+                host.record_host_heartbeat(7, 100 + at, None).await.unwrap();
+            }
+            assert!(
+                database.lacks_commits(&mut covered).await.unwrap(),
+                "{mode} {later}"
+            );
+            let mut covered = cover(&database).await;
+            keep_books(&host, 200).await;
+            assert!(!database.lacks_commits(&mut covered).await.unwrap());
+        }
+    }
+}
+
+/// A transaction too big for memory reaches the log before it commits, and
+/// stays there after a rollback until something overwrites it.
+#[tokio::test]
+async fn uncommitted_frames_are_neither_counted_nor_covered() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("spill.sqlite");
+    let (database, host) = watched_with_host(&path).await;
+    let mut conn = host.acquire_writer().await.unwrap();
+    sqlx::raw_sql("PRAGMA cache_size = 2; CREATE TABLE big(value BLOB);")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let log_size = || fs::metadata(wal_path(&path)).unwrap().len();
+    let mut spill = async |end: &'static str| {
+        let before = log_size();
+        sqlx::raw_sql(
+            "BEGIN IMMEDIATE;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400)
+             INSERT INTO big SELECT randomblob(3000) FROM n;",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        assert!(log_size() > before, "nothing was spilled");
+        let covered = cover(&database).await;
+        sqlx::raw_sql(end).execute(&mut *conn).await.unwrap();
+        covered
+    };
+
+    let mut covered = spill("ROLLBACK").await;
+    let writer = Database::open(&path).await.unwrap();
+    keep_books(&writer, 5).await;
+    assert!(!database.lacks_commits(&mut covered).await.unwrap());
+
+    // Covered while it was in the log but not committed.
+    let mut covered = spill("COMMIT").await;
+    keep_books(&writer, 6).await;
+    assert!(database.lacks_commits(&mut covered).await.unwrap());
+}

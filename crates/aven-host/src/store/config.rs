@@ -57,20 +57,24 @@ pub(super) async fn load_sync_status(
     let phase = crate::sync::encrypted::local_phase(database).await?;
     // A sync operation holds the association while it runs; keep the last
     // snapshot until it finishes instead of waiting on or reporting it.
+    let mut association_unread = false;
     let (association, protected_storage) =
         match crate::sync::encrypted::try_association_status(database, config).await {
             Ok(Some(association)) => (
                 association,
                 SyncStatusCheck::new(true, "available".to_string()),
             ),
-            Ok(None) => (
-                crate::sync::encrypted::AssociationStatus {
-                    server: previous.server.clone(),
-                    devices: previous.devices,
-                    invitation: previous.invitation,
-                },
-                previous.protected_storage.clone(),
-            ),
+            Ok(None) => {
+                association_unread = true;
+                (
+                    crate::sync::encrypted::AssociationStatus {
+                        server: previous.server.clone(),
+                        devices: previous.devices,
+                        invitation: previous.invitation,
+                    },
+                    previous.protected_storage.clone(),
+                )
+            }
             Err(error)
                 if error.chain().any(|source| {
                     source
@@ -123,6 +127,7 @@ pub(super) async fn load_sync_status(
         server: association.server,
         devices: association.devices,
         invitation: association.invitation,
+        association_unread,
         access_refused_at,
         vault_deleted_at,
     })

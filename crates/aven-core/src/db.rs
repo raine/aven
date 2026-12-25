@@ -42,6 +42,7 @@ pub(crate) use rows::{
     recurrence_occurrence_from_row, recurrence_pause_interval_from_row, recurrence_series_from_row,
     recurrence_series_label_from_row, task_from_row,
 };
+pub use watch::CoveredCommits;
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 const FILE_DATABASE_CONNECTIONS: u32 = 5;

@@ -300,6 +300,7 @@ mod sync_workspace_payloads;
 mod undo;
 
 mod onboarding;
+mod outside_writes;
 
 mod workspace_scoping;
 

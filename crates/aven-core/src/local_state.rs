@@ -49,10 +49,50 @@ pub enum OnboardingStatus {
 }
 
 const BACKGROUND_SYNC_AT_META_KEY: &str = "sync_background_at";
+const DAEMON_HEALTH_META_KEY: &str = "sync_daemon_health";
+
+/// Everything in `meta` and `local_host_status` except what a host rewrites
+/// while nothing happens: its heartbeat, its round counts and the times of
+/// its last sync. That a sync ever succeeded, a failure and the recovery from
+/// one still show, and so does any key this version doesn't know.
+pub(crate) async fn besides_bookkeeping(
+    conn: &mut sqlx::SqliteConnection,
+) -> Result<Vec<(String, String)>> {
+    let mut rest: Vec<(String, String)> =
+        sqlx::query_as("SELECT key, value FROM meta ORDER BY key")
+            .fetch_all(&mut *conn)
+            .await?;
+    for (key, value) in &mut rest {
+        match key.as_str() {
+            BACKGROUND_SYNC_AT_META_KEY => value.clear(),
+            DAEMON_HEALTH_META_KEY => *value = without_success_time(value),
+            _ => {}
+        }
+    }
+    let host: Option<(i64, String, String, String, i64)> = sqlx::query_as(
+        "SELECT pid, role, version, capabilities, started_at FROM local_host_status",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    rest.push(("local_host_status".to_string(), format!("{host:?}")));
+    Ok(rest)
+}
+
+fn without_success_time(health: &str) -> String {
+    let Ok(mut state) = serde_json::from_str::<serde_json::Value>(health) else {
+        return health.to_string();
+    };
+    if let Some(at) = state.get_mut("last_success_at")
+        && at.is_number()
+    {
+        *at = true.into();
+    }
+    state.to_string()
+}
 
 impl Database {
     pub async fn daemon_sync_state(&self) -> Result<DaemonSyncState> {
-        self.meta("sync_daemon_health")
+        self.meta(DAEMON_HEALTH_META_KEY)
             .await?
             .map(|value| serde_json::from_str(&value).map_err(Into::into))
             .unwrap_or_else(|| Ok(DaemonSyncState::default()))
@@ -92,10 +132,10 @@ impl Database {
         // is news.
         if state.error.is_none() && previous.error.is_none() && previous.last_success_at.is_some() {
             let mut conn = self.acquire_bookkeeper().await?;
-            set_meta(&mut conn, "sync_daemon_health", &health).await?;
+            set_meta(&mut conn, DAEMON_HEALTH_META_KEY, &health).await?;
         } else {
             let mut conn = self.acquire_writer().await?;
-            set_meta(&mut conn, "sync_daemon_health", &health).await?;
+            set_meta(&mut conn, DAEMON_HEALTH_META_KEY, &health).await?;
         }
         Ok(())
     }

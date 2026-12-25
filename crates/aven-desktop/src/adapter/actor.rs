@@ -5179,6 +5179,56 @@ mod tests {
         assert!(!actor.store.outside_writes().await.unwrap());
     }
 
+    /// A host in another process writes about itself all the time. Only what
+    /// it writes that shows is worth a load.
+    #[tokio::test]
+    async fn another_hosts_bookkeeping_does_not_load_the_list() {
+        let (_directory, mut actor, _replies) = actor("Stored").await;
+        let mut other = elsewhere(&actor).await;
+        let host = other.database();
+        host.record_host_start(7, "daemon", "0.1.0", &["sync"], 1, None)
+            .await
+            .unwrap();
+        host.record_daemon_sync_round(1, None).await.unwrap();
+        host.record_background_sync(1).await.unwrap();
+        actor.watch_outside_writes().await;
+        actor.outside_change().await;
+
+        let before = actor.store.loads;
+        for at in 2..20 {
+            host.record_host_heartbeat(7, at, None).await.unwrap();
+            assert!(!actor.store.outside_writes().await.unwrap(), "{at}");
+            host.record_daemon_sync_round(at, None).await.unwrap();
+            host.record_background_sync(at).await.unwrap();
+            assert!(!actor.store.outside_writes().await.unwrap(), "{at}");
+        }
+        assert_eq!(actor.store.loads, before);
+
+        // This app's own write leaves the next heartbeat quiet too.
+        let id = task_id(&actor, "Stored");
+        run(&mut actor, Command::SetTitle(id, "Own".to_string())).await;
+        host.record_host_heartbeat(7, 30, None).await.unwrap();
+        assert!(!actor.store.outside_writes().await.unwrap());
+
+        let error = Some(("network", "retry", 100));
+        host.record_daemon_sync_round(31, error).await.unwrap();
+        assert!(actor.store.outside_writes().await.unwrap());
+        actor.outside_change().await;
+        assert!(actor.store.sync_status.daemon_sync.error.is_some());
+        host.record_daemon_sync_round(32, None).await.unwrap();
+        assert!(actor.store.outside_writes().await.unwrap());
+        actor.outside_change().await;
+        assert_eq!(actor.store.sync_status.daemon_sync.error, None);
+
+        let host = host.clone();
+        host.record_host_heartbeat(7, 33, None).await.unwrap();
+        other.create_task(draft("Second"), None).await.unwrap();
+        host.record_host_heartbeat(7, 34, None).await.unwrap();
+        assert!(actor.store.outside_writes().await.unwrap());
+        actor.outside_change().await;
+        assert!(lists_title(&actor, "Second"));
+    }
+
     /// Every commit from another process ends up in the list, wherever it
     /// lands around this app's own writes and refreshes.
     #[tokio::test(flavor = "multi_thread")]
@@ -5186,6 +5236,10 @@ mod tests {
         const WRITES: usize = 40;
         let (_directory, mut actor, _replies) = actor("Stored").await;
         let mut other = elsewhere(&actor).await;
+        let host = other.database();
+        host.record_host_start(7, "daemon", "0.1.0", &[], 1, None)
+            .await
+            .unwrap();
         actor.watch_outside_writes().await;
         let id = task_id(&actor, "Stored");
         let runtime = tokio::runtime::Handle::current();
@@ -5193,7 +5247,10 @@ mod tests {
             runtime.block_on(async {
                 for at in 0..WRITES {
                     let title = format!("Outside {at}");
+                    let host = other.database().clone();
+                    host.record_host_heartbeat(7, 2, None).await.unwrap();
                     other.create_task(draft(&title), None).await.unwrap();
+                    host.record_host_heartbeat(7, 3, None).await.unwrap();
                 }
             });
         });
