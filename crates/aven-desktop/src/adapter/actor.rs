@@ -49,8 +49,6 @@ use aven_host::sync::error_explanations::ErrorAction;
 use aven_host::sync::scheduler::{ROUND_BUDGET, SyncScheduler};
 use aven_host::time_input::{parse_available_at_input, parse_due_on_input};
 use chrono::{Local, SecondsFormat, Utc};
-use sqlx::ConnectOptions as _;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -276,40 +274,6 @@ async fn catalog(database: &Database, workspace: &WorkspaceId) -> Result<Vec<Cat
             is_epic: item.task.is_epic,
         })
         .collect())
-}
-
-/// `PRAGMA data_version` on its own connection, which sees every commit made by
-/// any other connection, in this process or another.
-struct OutsideWrites {
-    connection: SqliteConnection,
-    seen: i64,
-}
-
-impl OutsideWrites {
-    async fn open(path: &Path) -> Result<Self> {
-        let connection = SqliteConnectOptions::new()
-            .filename(path)
-            .read_only(true)
-            .connect()
-            .await?;
-        let mut this = Self {
-            connection,
-            seen: 0,
-        };
-        this.seen = this.read().await?;
-        Ok(this)
-    }
-
-    async fn read(&mut self) -> Result<i64> {
-        Ok(sqlx::query_scalar("PRAGMA data_version")
-            .fetch_one(&mut self.connection)
-            .await?)
-    }
-
-    async fn changed(&mut self) -> Result<bool> {
-        let version = self.read().await?;
-        Ok(std::mem::replace(&mut self.seen, version) != version)
-    }
 }
 
 /// How many saving launcher jobs run their agent at once. More wait.
@@ -820,6 +784,7 @@ impl Actor {
         let previous = (self.database.clone(), self.store.tasks.len());
         self.store.database().close().await;
         self.store = store;
+        self.watch_outside_writes().await;
         self.fills.clear();
         self.database = path.clone();
         self.config = config;
@@ -2667,6 +2632,13 @@ impl Actor {
         Ok(())
     }
 
+    /// Without the watch, the clock's refresh still picks up outside writes.
+    async fn watch_outside_writes(&mut self) {
+        if let Err(error) = self.store.watch_outside_writes().await {
+            tracing::warn!(error = %format!("{error:#}"), "could not watch for outside writes");
+        }
+    }
+
     async fn outside_change(&mut self) {
         match self.refresh().await {
             Ok(()) => self.send_list().await,
@@ -2691,8 +2663,7 @@ impl Actor {
 
     async fn run(mut self, mut requests: mpsc::UnboundedReceiver<Request>) {
         let mut waiting = VecDeque::new();
-        let mut writes = OutsideWrites::open(&self.database).await.ok();
-        let mut watched = self.database.clone();
+        self.watch_outside_writes().await;
         let mut poll = interval(POLL_INTERVAL);
         poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
         // The first tick lets what launch asked for go ahead of a full refresh.
@@ -2706,16 +2677,11 @@ impl Actor {
                         waiting.push_back(next);
                     }
                     self.handle_before(request, &waiting).await;
-                    if watched != self.database {
-                        watched = self.database.clone();
-                        writes = OutsideWrites::open(&watched).await.ok();
-                    }
                 }
                 _ = clock.tick() => self.outside_change().await,
                 _ = poll.tick() => {
                     self.watch_config().await;
-                    let Some(version) = writes.as_mut() else { continue };
-                    if version.changed().await.unwrap_or(false) {
+                    if self.store.outside_writes().await.unwrap_or(false) {
                         self.outside_change().await;
                     }
                 }
@@ -3309,6 +3275,8 @@ mod tests {
     use aven_core::choices::TaskPriority;
     use aven_core::recurrence::RecurrenceSeriesState;
     use chrono::NaiveDate;
+    use sqlx::ConnectOptions as _;
+    use sqlx::sqlite::SqliteConnectOptions;
 
     #[tokio::test]
     async fn a_quit_waits_for_the_running_round_and_replies_last() {
@@ -4657,19 +4625,85 @@ mod tests {
         assert!(matches!(bodies[1], ReplyBody::List(_)), "{bodies:?}");
     }
 
-    #[tokio::test]
-    async fn an_outside_write_is_seen_by_data_version() {
-        let (_directory, mut actor, _replies) = actor("Stored").await;
-        let path = actor.database.clone();
-        let mut writes = OutsideWrites::open(&path).await.unwrap();
-        assert!(!writes.changed().await.unwrap());
-        actor
-            .store
-            .create_task(draft("Second"), None)
+    /// A second connection to the actor's database, as another process has.
+    async fn elsewhere(actor: &Actor) -> TuiStore {
+        open_store(&actor.database, &AppConfig::default())
             .await
-            .unwrap();
-        assert!(writes.changed().await.unwrap());
-        assert!(!writes.changed().await.unwrap());
+            .unwrap()
+    }
+
+    fn lists_title(actor: &Actor, title: &str) -> bool {
+        let mut tasks = actor.store.tasks.iter();
+        tasks.any(|item| item.task.title == title)
+    }
+
+    #[tokio::test]
+    async fn only_writes_the_list_lacks_ask_for_a_refresh() {
+        let (_directory, mut actor, _replies) = actor("Stored").await;
+        let mut other = elsewhere(&actor).await;
+        actor.watch_outside_writes().await;
+        assert!(!actor.store.outside_writes().await.unwrap());
+
+        let id = task_id(&actor, "Stored");
+        run(&mut actor, Command::SetTitle(id.clone(), "Own".to_string())).await;
+        assert!(!actor.store.outside_writes().await.unwrap());
+
+        other.create_task(draft("Second"), None).await.unwrap();
+        assert!(actor.store.outside_writes().await.unwrap());
+        assert!(!actor.store.outside_writes().await.unwrap());
+
+        // One landing before this app's own write is part of its refresh.
+        other.create_task(draft("Third"), None).await.unwrap();
+        run(&mut actor, Command::SetTitle(id, "Again".to_string())).await;
+        assert!(lists_title(&actor, "Third"));
+        assert!(!actor.store.outside_writes().await.unwrap());
+    }
+
+    /// Every commit from another process ends up in the list, wherever it
+    /// lands around this app's own writes and refreshes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn writes_landing_during_refreshes_are_not_missed() {
+        const WRITES: usize = 40;
+        let (_directory, mut actor, _replies) = actor("Stored").await;
+        let mut other = elsewhere(&actor).await;
+        actor.watch_outside_writes().await;
+        let id = task_id(&actor, "Stored");
+        let runtime = tokio::runtime::Handle::current();
+        let writer = std::thread::spawn(move || {
+            runtime.block_on(async {
+                for at in 0..WRITES {
+                    let title = format!("Outside {at}");
+                    other.create_task(draft(&title), None).await.unwrap();
+                }
+            });
+        });
+        for at in 0.. {
+            let done = writer.is_finished();
+            if at % 3 == 0 {
+                let command = Command::SetTitle(id.clone(), format!("Own {at}"));
+                run(&mut actor, command).await;
+            }
+            if actor.store.outside_writes().await.unwrap() {
+                actor.outside_change().await;
+            } else if done {
+                break;
+            }
+        }
+        writer.join().unwrap();
+        for at in 0..WRITES {
+            assert!(lists_title(&actor, &format!("Outside {at}")), "{at}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_write_whose_refresh_failed_is_picked_up_again() {
+        let (_directory, mut actor, _replies) = actor("Stored").await;
+        actor.watch_outside_writes().await;
+        let id = task_id(&actor, "Stored");
+        actor.store.fail_next_refresh();
+        run(&mut actor, Command::SetTitle(id, "Renamed".to_string())).await;
+        assert!(!lists_title(&actor, "Renamed"));
+        assert!(actor.store.outside_writes().await.unwrap());
     }
 
     async fn run(actor: &mut Actor, command: Command) {

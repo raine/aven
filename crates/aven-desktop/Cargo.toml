@@ -20,7 +20,6 @@ qrcode = { version = "0.14.1", default-features = false }
 reqwest = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tokio = { version = "1.45", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
 unicode-segmentation = "1"
@@ -44,4 +43,5 @@ x11rb = { version = "0.13", features = ["allow-unsafe-code"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 aven-host = { path = "../aven-host", version = "=0.1.1", features = ["test-support"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tempfile = "3.14"

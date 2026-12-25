@@ -22,6 +22,7 @@ mod field_versions;
 mod inspection;
 pub mod installation;
 mod rows;
+mod watch;
 
 pub use backup::{
     backup_database, default_backup_path, default_sqlite_backup_path, restore_database_file,
@@ -51,6 +52,8 @@ const WAL_JOURNAL_SIZE_LIMIT: u64 = 4 * 1024 * 1024;
 pub struct Database {
     pool: SqlitePool,
     writer: Arc<Mutex<()>>,
+    /// Set while something watches for commits; see [`Database::watch_commits`].
+    watch: Arc<Mutex<Option<SqliteConnection>>>,
     path: PathBuf,
     file_identity: Option<PathBuf>,
     _inspection_dir: Option<Arc<tempfile::TempDir>>,
@@ -114,6 +117,7 @@ impl Database {
         Ok(Self {
             pool,
             writer: Arc::new(Mutex::new(())),
+            watch: Default::default(),
             path: path.to_path_buf(),
             file_identity,
             _inspection_dir: None,
@@ -130,6 +134,11 @@ impl Database {
     /// connections in the background instead, so delete or replace the files
     /// only after this returns.
     pub async fn close(&self) {
+        if let Some(watch) = self.watch.lock().await.take()
+            && let Err(error) = watch.close().await
+        {
+            tracing::warn!(%error, "could not close the watching connection");
+        }
         self.pool.close().await;
     }
 

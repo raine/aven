@@ -555,3 +555,28 @@ async fn task_schema_rejects_invalid_status_and_priority_values() {
         );
     }
 }
+
+#[tokio::test]
+async fn the_commit_version_changes_with_commits_and_never_waits() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("watched.sqlite");
+    let database = Database::open(&path).await.unwrap();
+    assert_eq!(database.commit_version().await.unwrap(), None);
+    database.watch_commits().await.unwrap();
+    let first = database.commit_version().await.unwrap();
+    assert!(first.is_some());
+    assert_eq!(database.commit_version().await.unwrap(), first);
+
+    let other = Database::open(&path).await.unwrap();
+    let mut conn = other.acquire_writer().await.unwrap();
+    set_meta(&mut conn, "watch-test", "one").await.unwrap();
+    let second = database.commit_version().await.unwrap();
+    assert_ne!(second, first);
+
+    let held = database.watch.lock().await;
+    assert_eq!(database.commit_version().await.unwrap(), None);
+    drop(held);
+    assert_eq!(database.commit_version().await.unwrap(), second);
+    database.close().await;
+    assert_eq!(database.commit_version().await.unwrap(), None);
+}

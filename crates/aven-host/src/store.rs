@@ -96,6 +96,12 @@ pub struct TuiStore {
     /// Name of an active workspace that a refresh found deleted and replaced
     /// with the default workspace, until the app reports it.
     deleted_active_workspace: Option<String>,
+    /// The database's commit version that the projection covers, while outside
+    /// writes are watched.
+    covered_commits: Option<i64>,
+    /// How many projections were loaded.
+    #[cfg(any(test, feature = "test-support"))]
+    pub loads: usize,
     #[cfg(any(test, feature = "test-support"))]
     fail_next_refresh: Option<RefreshFailureStage>,
     #[cfg(any(test, feature = "test-support"))]
@@ -267,6 +273,9 @@ impl TuiStore {
             task_source: aven_core::choices::TaskSource::Tui,
             refresh_health: RefreshHealth::Healthy,
             deleted_active_workspace: None,
+            covered_commits: None,
+            #[cfg(any(test, feature = "test-support"))]
+            loads: 0,
             #[cfg(any(test, feature = "test-support"))]
             fail_next_refresh: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -554,6 +563,24 @@ impl TuiStore {
         .await
     }
 
+    /// Starts noticing commits the projection may have missed, for
+    /// [`TuiStore::outside_writes`].
+    pub async fn watch_outside_writes(&mut self) -> Result<()> {
+        self.database.watch_commits().await?;
+        self.covered_commits = self.database.commit_version().await?;
+        Ok(())
+    }
+
+    /// Whether a commit landed that the loaded projection may lack. Commits
+    /// made before a successful load began, such as this store's own, are
+    /// covered by it. Each commit is reported once.
+    pub async fn outside_writes(&mut self) -> Result<bool> {
+        let Some(version) = self.database.commit_version().await? else {
+            return Ok(false);
+        };
+        Ok(self.covered_commits.replace(version) != Some(version))
+    }
+
     pub(super) async fn refresh_replacement(
         &mut self,
         restore: &SelectionRestore,
@@ -575,6 +602,13 @@ impl TuiStore {
         // Parts of the sync status may be unreadable mid-operation; the refresh
         // keeps these last-known values until they can be read again.
         candidate.sync_status = self.sync_status.clone();
+        // Read before the load, so a commit landing during it still counts as
+        // one the projection may lack.
+        let commits = self.database.commit_version().await.ok().flatten();
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.loads += 1;
+        }
         // Every TUI refresh path awaits the projection load; boxing it keeps the
         // refresh futures nested inside each action small.
         let fallback_scope = match Box::pin(candidate.load(
@@ -602,6 +636,9 @@ impl TuiStore {
             self.deleted_active_workspace = Some(requested_workspace.name);
         }
         self.projection = candidate;
+        if commits.is_some() {
+            self.covered_commits = commits;
+        }
         self.derived = DerivedTaskProjections::default();
         self.refresh_health = RefreshHealth::Healthy;
         Ok(ScopeRefreshResult {

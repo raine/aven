@@ -212,6 +212,7 @@ impl Database {
         let database = inspection.supports_runtime_checks().then(|| Database {
             pool,
             writer: Arc::new(Mutex::new(())),
+            watch: Default::default(),
             path: path.to_path_buf(),
             file_identity: fs::canonicalize(path).ok(),
             _inspection_dir: Some(inspection_dir),
