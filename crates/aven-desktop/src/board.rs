@@ -225,29 +225,65 @@ impl Column {
     /// position changed.
     fn scroll(&self, delta: Pixels) -> bool {
         let before = self.list.logical_scroll_top();
-        let mut rest = delta;
-        // Offsets in pixels only count measured cards.
-        if self.list.bounds_for_item(before.item_ix).is_some() {
-            let offset = self.list.scroll_px_offset_for_scrollbar();
-            let target = offset.y + delta;
-            self.list.set_offset_from_scrollbar(point(offset.x, target));
-            rest = target - self.list.scroll_px_offset_for_scrollbar().y;
+        if !self.scrolls() {
+            return false;
         }
-        // A fast wheel can pass every measured card in one frame. The cards
-        // beyond them go by an estimate, and the next layout stops it at the end.
-        let cards = (rest.abs() / px(TYPICAL_CARD)).round() as usize;
-        if cards > 0 && self.scrolls() && self.list.is_scrolled_to_end().is_none() {
-            let top = self.list.logical_scroll_top();
-            self.list.scroll_to(ListOffset {
-                item_ix: if rest > gpui::px(0.) {
-                    top.item_ix.saturating_sub(cards)
-                } else {
-                    top.item_ix + cards
-                },
-                ..top
-            });
+        // Counted card by card: the list's own offsets in pixels give no height
+        // to cards it has not measured, and would pass any number of them.
+        let start = gpui::px(0.);
+        let mut top = before;
+        top.offset_in_item -= delta;
+        while top.offset_in_item < start && top.item_ix > 0 {
+            top.item_ix -= 1;
+            top.offset_in_item += self.height(top.item_ix);
         }
-        self.list.logical_scroll_top() != before
+        top.offset_in_item = top.offset_in_item.max(start);
+        while top.item_ix < self.cards.len() {
+            let height = self.height(top.item_ix);
+            if top.offset_in_item < height {
+                break;
+            }
+            top.item_ix += 1;
+            top.offset_in_item -= height;
+        }
+        let end = self.end();
+        if (top.item_ix, top.offset_in_item) > (end.item_ix, end.offset_in_item) {
+            top = end;
+        }
+        self.list.scroll_to(top);
+        top != before
+    }
+
+    /// What a card and its gap take, or an estimate for one not measured.
+    /// Moves the list, which only tells the bounds of cards from its top on.
+    fn height(&self, card: usize) -> Pixels {
+        self.scroll_to_card(card);
+        let bounds = self.list.bounds_for_item(card);
+        bounds.map_or(px(TYPICAL_CARD), |bounds| bounds.size.height)
+    }
+
+    /// The position that shows the last card at the bottom. Moves the list.
+    fn end(&self) -> ListOffset {
+        let mut room = self.list.viewport_bounds().size.height - px(CARD_GAP);
+        for card in (0..self.cards.len()).rev() {
+            let height = self.height(card);
+            if height >= room {
+                return ListOffset {
+                    item_ix: card,
+                    offset_in_item: height - room,
+                };
+            }
+            room -= height;
+        }
+        ListOffset::default()
+    }
+
+    /// Puts a card at the top of the view.
+    fn scroll_to_card(&self, card: usize) {
+        self.list.scroll_to(ListOffset {
+            item_ix: card,
+            offset_in_item: gpui::px(0.),
+        });
     }
 
     fn reveal(&self, card: usize) {

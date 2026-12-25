@@ -719,3 +719,32 @@ fn extending_marks_with_the_keyboard_keeps_the_selected_card_in_view(cx: &mut Te
         }
     }
 }
+
+#[gpui::test]
+fn a_flick_after_a_jump_does_not_skip_the_cards_between(cx: &mut TestAppContext) {
+    let snapshot = snapshot(500);
+    let mut window = BoardWindow::open(snapshot.clone(), WIDE, cx);
+    let at = window.in_column(1);
+    let jump = |window: &mut BoardWindow, card: usize| {
+        window.board(|board| {
+            board.columns[1].list.scroll_to(ListOffset {
+                item_ix: card,
+                offset_in_item: gpui::px(0.),
+            });
+        });
+        window.cx.update(|window, _| window.refresh());
+        window.cx.run_until_parked();
+    };
+    // The cards at both places are measured, and none between them.
+    jump(&mut window, 300);
+    window.packet(at, 0., 1500., TouchPhase::Moved);
+    let up = window.top(1).item_ix;
+    assert!((270..295).contains(&up), "{up}");
+    window.check(&snapshot);
+
+    jump(&mut window, 0);
+    window.packet(at, 0., -2400., TouchPhase::Moved);
+    let down = window.top(1).item_ix;
+    assert!((15..50).contains(&down), "{down}");
+    window.check(&snapshot);
+}
