@@ -175,9 +175,15 @@ impl Database {
         #[cfg(any(test, feature = "test-support"))]
         let waiting = std::time::Instant::now();
         let guard = self.writer.clone().lock_owned().await;
-        let connection = self.pool.acquire().await?;
+        let writer = self.writer_connection(guard).await?;
         #[cfg(any(test, feature = "test-support"))]
         crate::test_support::writer_timing::record_gate_wait(waiting.elapsed());
+        Ok(writer)
+    }
+
+    /// A pooled connection for the holder of the writer gate.
+    async fn writer_connection(&self, guard: OwnedMutexGuard<()>) -> Result<WriterConnection> {
+        let connection = self.pool.acquire().await?;
         Ok(WriterConnection {
             connection,
             _guard: guard,

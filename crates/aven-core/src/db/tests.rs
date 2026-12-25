@@ -580,3 +580,85 @@ async fn the_commit_version_changes_with_commits_and_never_waits() {
     database.close().await;
     assert_eq!(database.commit_version().await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn bookkeeping_leaves_the_commit_version_and_hides_no_other_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("bookkeeping.sqlite");
+    let database = Database::open(&path).await.unwrap();
+    database
+        .record_host_start(7, "desktop", "0.1.0", &[], 1, None)
+        .await
+        .unwrap();
+    database.record_daemon_sync_round(1, None).await.unwrap();
+    database.watch_commits().await.unwrap();
+    let other = Database::open(&path).await.unwrap();
+    let mut at = 1;
+    let mut keep_books = async || {
+        at += 1;
+        database.record_host_heartbeat(7, at, None).await.unwrap();
+        database.record_host_round_started(7, at).await.unwrap();
+        database.record_host_round_finished(7, at).await.unwrap();
+        database.record_daemon_sync_round(at, None).await.unwrap();
+    };
+
+    let quiet = database.commit_version().await.unwrap();
+    keep_books().await;
+    assert_eq!(database.commit_version().await.unwrap(), quiet);
+    let status = other.host_status().await.unwrap().unwrap();
+    assert_eq!((status.heartbeat_at, status.round_finished), (2, 2));
+    let health = other.daemon_sync_state().await.unwrap();
+    assert_eq!(health.last_success_at, Some(2));
+
+    // A commit from elsewhere shows through bookkeeping made after it, and
+    // through bookkeeping made on both sides of it.
+    for before in [false, true] {
+        let seen = database.commit_version().await.unwrap();
+        if before {
+            keep_books().await;
+        }
+        let mut conn = other.acquire_writer().await.unwrap();
+        set_meta(&mut conn, "watch-test", &before.to_string())
+            .await
+            .unwrap();
+        drop(conn);
+        keep_books().await;
+        assert_ne!(database.commit_version().await.unwrap(), seen, "{before}");
+    }
+
+    // A failed round and the recovery after it are worth a refresh.
+    let healthy = database.commit_version().await.unwrap();
+    let error = Some(("network", "retry", 100));
+    database.record_daemon_sync_round(90, error).await.unwrap();
+    let failed = database.commit_version().await.unwrap();
+    assert_ne!(failed, healthy);
+    database.record_daemon_sync_round(91, None).await.unwrap();
+    assert_ne!(database.commit_version().await.unwrap(), failed);
+}
+
+/// Bookkeeping on a database nobody watches, as in the daemon, shares the
+/// writer gate with every other write.
+#[tokio::test]
+async fn unwatched_bookkeeping_queued_behind_a_writer_finishes() {
+    let temp = tempfile::tempdir().unwrap();
+    let database = Database::open(&temp.path().join("queued.sqlite"))
+        .await
+        .unwrap();
+    let writer = database.acquire_writer().await.unwrap();
+    let mut queued = Vec::new();
+    for at in 0..4 {
+        let database = database.clone();
+        queued.push(tokio::spawn(async move {
+            database.record_host_heartbeat(7, at, None).await
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(writer);
+    for write in queued {
+        tokio::time::timeout(Duration::from_secs(5), write)
+            .await
+            .expect("bookkeeping waits for itself")
+            .unwrap()
+            .unwrap();
+    }
+}

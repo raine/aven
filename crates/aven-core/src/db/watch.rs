@@ -1,8 +1,43 @@
 //! Notices commits to a database file, from this process or another.
-use anyhow::Result;
-use sqlx::ConnectOptions as _;
+use std::ops::{Deref, DerefMut};
 
-use super::Database;
+use anyhow::Result;
+use sqlx::{ConnectOptions as _, SqliteConnection};
+use tokio::sync::{OwnedMappedMutexGuard, OwnedMutexGuard};
+
+use super::{Database, WriterConnection};
+
+/// A writer for bookkeeping that nothing on screen follows. While the
+/// database is watched this is the watching connection, and SQLite leaves a
+/// connection's own commits out of its `data_version`, so these writes don't
+/// ask for a refresh. Commits by any other connection still show.
+pub(crate) enum BookkeepingConnection {
+    Watching {
+        connection: OwnedMappedMutexGuard<Option<SqliteConnection>, SqliteConnection>,
+        _writer: OwnedMutexGuard<()>,
+    },
+    Unwatched(WriterConnection),
+}
+
+impl Deref for BookkeepingConnection {
+    type Target = SqliteConnection;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Watching { connection, .. } => connection,
+            Self::Unwatched(connection) => connection,
+        }
+    }
+}
+
+impl DerefMut for BookkeepingConnection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Watching { connection, .. } => connection,
+            Self::Unwatched(connection) => connection,
+        }
+    }
+}
 
 impl Database {
     /// Opens the connection [`Database::commit_version`] reads. An in-memory
@@ -33,5 +68,20 @@ impl Database {
             .fetch_one(connection)
             .await?;
         Ok(Some(version))
+    }
+
+    pub(crate) async fn acquire_bookkeeper(&self) -> Result<BookkeepingConnection> {
+        // The writer gate always comes first and is kept, so nothing waits
+        // for it while holding the watch.
+        let writer = self.writer.clone().lock_owned().await;
+        let watch = self.watch.clone().lock_owned().await;
+        if let Ok(connection) = OwnedMutexGuard::try_map(watch, Option::as_mut) {
+            return Ok(BookkeepingConnection::Watching {
+                connection,
+                _writer: writer,
+            });
+        }
+        let connection = self.writer_connection(writer).await?;
+        Ok(BookkeepingConnection::Unwatched(connection))
     }
 }

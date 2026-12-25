@@ -84,14 +84,18 @@ impl Database {
             state.error = None;
             state.next_retry_at = None;
         }
-        if state != previous {
+        if state == previous {
+            return Ok(());
+        }
+        let health = serde_json::to_string(&state)?;
+        // Another success only moves its time. A failure, or the end of one,
+        // is news.
+        if state.error.is_none() && previous.error.is_none() && previous.last_success_at.is_some() {
+            let mut conn = self.acquire_bookkeeper().await?;
+            set_meta(&mut conn, "sync_daemon_health", &health).await?;
+        } else {
             let mut conn = self.acquire_writer().await?;
-            set_meta(
-                &mut conn,
-                "sync_daemon_health",
-                &serde_json::to_string(&state)?,
-            )
-            .await?;
+            set_meta(&mut conn, "sync_daemon_health", &health).await?;
         }
         Ok(())
     }
@@ -420,7 +424,7 @@ impl Database {
     /// Records a sign of life of host `pid`, with times as in
     /// [`Database::record_host_start`].
     pub async fn record_host_heartbeat(&self, pid: u32, at: i64, awake: Option<i64>) -> Result<()> {
-        let mut conn = self.acquire_writer().await?;
+        let mut conn = self.acquire_bookkeeper().await?;
         sqlx::query(
             "UPDATE local_host_status SET heartbeat_at = ?, heartbeat_awake = ?
              WHERE id = 1 AND pid = ?",
@@ -457,7 +461,7 @@ impl Database {
     where
         T: for<'q> sqlx::Encode<'q, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite> + Send,
     {
-        let mut conn = self.acquire_writer().await?;
+        let mut conn = self.acquire_bookkeeper().await?;
         sqlx::query(sql)
             .bind(value)
             .bind(i64::from(pid))

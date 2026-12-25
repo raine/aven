@@ -154,7 +154,8 @@ impl Host {
             print_work(&config);
         }
         let mut generation = status.round_started.max(status.round_finished);
-        // Set by a wake, so the next round is recorded for whoever asked.
+        // Set by a retry wake, which `request_round` sends before it waits for
+        // the round's record. Nobody waits after an ordinary wake.
         let mut requested = false;
         // Outlives each iteration, so a signal during a sync round still ends
         // the loop once that round returns.
@@ -208,7 +209,7 @@ impl Host {
                 }
                 retry_now = next_wake(&seat.wake, &wake, debounce, &mut wake_buf) => {
                     let now = Instant::now();
-                    requested = true;
+                    requested |= retry_now;
                     next_reminder = now;
                     next_delivery = now;
                     scheduler.wake(retry_now, now);
@@ -723,5 +724,39 @@ mod tests {
         assert!(crate::host::await_round(&second_db, request, Duration::from_secs(10)).await);
         first_run.abort();
         second_run.abort();
+    }
+
+    /// Only a requested round is waited for, so only that one is recorded. A
+    /// request that arrives among ordinary wakes is still answered.
+    #[tokio::test]
+    async fn only_requested_rounds_are_recorded() {
+        let mut config = AppConfig::default();
+        config.sync.enabled = true;
+        config.sync.interval_seconds = Some(3600);
+        let dir = tempfile::tempdir().unwrap();
+        let (mut host, _configs, _, _pool) = host(dir.path(), config).await;
+        let (ran, mut rounds) = tokio::sync::mpsc::unbounded_channel();
+        host.rounds = Box::new(move |_| {
+            let _ = ran.send(());
+        });
+        let wake = host.wake.clone();
+        let database = host.database.clone();
+        let running = tokio::spawn(host.run(std::future::pending()));
+        rounds.recv().await.unwrap();
+        let before = database.host_status().await.unwrap().unwrap();
+
+        assert!(wake::send(database.path(), wake::CHANGED));
+        rounds.recv().await.unwrap();
+        wake.notify_one();
+        rounds.recv().await.unwrap();
+        let after = database.host_status().await.unwrap().unwrap();
+        assert_eq!(after.round_started, before.round_started);
+        assert_eq!(after.round_finished, before.round_finished);
+
+        wake::send(database.path(), wake::CHANGED);
+        let request = crate::host::request_round(&database).await.unwrap();
+        wake::send(database.path(), wake::CHANGED);
+        assert!(crate::host::await_round(&database, request, Duration::from_secs(10)).await);
+        running.abort();
     }
 }
