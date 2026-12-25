@@ -14,6 +14,7 @@ mod moves;
 mod notes;
 mod recurrence;
 mod server;
+mod timestamps;
 
 use super::LocalSharedStatePackageKey;
 use anyhow::{Result, ensure};

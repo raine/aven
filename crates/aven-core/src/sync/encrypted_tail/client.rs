@@ -101,6 +101,7 @@ async fn preflight(
     conn: &mut SqliteConnection,
     local_seq: i64,
 ) -> Result<Option<(ChangeWire, Preflight)>> {
+    super::timestamps::normalize_pending_attachments(conn).await?;
     let pending_ids: Vec<String> = sqlx::query_scalar(
         "SELECT change_id FROM changes WHERE server_seq IS NULL
          ORDER BY local_seq, created_at, change_id LIMIT 4096",
