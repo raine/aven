@@ -528,3 +528,43 @@ async fn liveness_failure_rolls_back_task_deletion_and_undo() {
         .unwrap();
     assert_eq!(undo_entries, 0);
 }
+
+#[tokio::test]
+async fn an_ordered_attachment_is_stored_with_a_time_sync_accepts() {
+    let (temp, database, pool) = setup().await;
+    let workspace = database.list_workspaces().await.unwrap().remove(0);
+    let blob_dir = temp.path().join("blobs");
+    let task = database
+        .create_task(&workspace, draft("ordered"))
+        .await
+        .unwrap()
+        .task;
+    let add = |created_at: &str, id: &str| {
+        database.add_ordered_task_attachment(
+            &workspace,
+            &blob_dir,
+            LifecyclePolicy::default(),
+            &task.id,
+            created_at.to_string(),
+            attachment(id, png_bytes(1)),
+        )
+    };
+
+    let outcome = add("2026-12-20T10:00:00.123456+00:00", "ATTACHMENT000001")
+        .await
+        .unwrap();
+    let expected = "2026-12-20T10:00:00.123456000Z";
+    assert_eq!(outcome.outcome.attachment.created_at, expected);
+    let in_change: String = sqlx::query_scalar(
+        "SELECT json_extract(payload, '$.created_at') FROM changes WHERE op_type = 'attachment_add'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(in_change, expected);
+
+    let before = visible_counts(&pool).await;
+    let error = add("yesterday", "ATTACHMENT000002").await.err().unwrap();
+    assert!(error.to_string().contains("invalid-timestamp"));
+    assert_eq!(visible_counts(&pool).await, before);
+}

@@ -5,12 +5,12 @@
 //! and clients apply pages through the encrypted tail. Every replica shares
 //! the seed device's authority, so replica identity comes only from each
 //! database's own client ID.
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 
 use crate::data_safety::TaskDependencyRow;
 use crate::db::{self, Database, begin_immediate};
 use crate::sync::encrypted_tail::{
-    self as tail, Accepted, Authority, Context, Operation, Reply, attachments, dependencies,
+    self as tail, Accepted, Authority, Operation, Reply, attachments, dependencies,
 };
 use crate::sync::seed_claim::membership::{Membership, test_support::Fixture};
 use crate::sync::wire::ChangeWire;
@@ -64,7 +64,7 @@ impl EncryptedSyncServer {
         let m = &self.membership;
         let binding = m.publication().binding();
         Authority {
-            context: Context {
+            context: tail::Context {
                 vault: m.genesis().context().vault_id,
                 genesis: m.genesis().commitment(),
                 device: self.fixture.seed.genesis().device_id(),
@@ -138,25 +138,22 @@ impl EncryptedSyncServer {
 
     /// Appends the next pending change. Returns false when none is pending.
     pub async fn push_one(&self, db: &Database) -> Result<bool> {
+        self.push_one_from(db, self.fixture.dir.path()).await
+    }
+
+    async fn push_one_from(&self, db: &Database, blob_dir: &std::path::Path) -> Result<bool> {
         self.bind(db).await?;
         let a = self.authority();
-        let Some(tail::Push { record, upload }) = db
-            .prepare_encrypted_push(&a, self.fixture.dir.path())
-            .await?
+        let Some(tail::Push { record, upload }) = db.prepare_encrypted_push(&a, blob_dir).await?
         else {
             return Ok(false);
         };
-        if upload.is_some() {
-            bail!("encrypted sync test server does not store images");
-        }
+        let ticket = match upload {
+            Some(upload) => Some(self.upload(&a, upload).await?),
+            None => None,
+        };
         let Reply::Appended(mapping) = self
-            .exchange(
-                &a,
-                Operation::Append {
-                    ticket: None,
-                    record,
-                },
-            )
+            .exchange(&a, Operation::Append { ticket, record })
             .await?
         else {
             bail!("unexpected append reply");
@@ -185,6 +182,77 @@ impl EncryptedSyncServer {
         };
         db.verify_encrypted_tail_outcome(&a, &accepted).await?;
         Ok(true)
+    }
+
+    async fn image_exchange(
+        &self,
+        a: &Authority,
+        operation: attachments::Operation,
+    ) -> Result<attachments::Reply> {
+        self.fixture
+            .db
+            .encrypted_image_exchange(
+                &a.context,
+                self.fixture.seed.bearer(),
+                operation,
+                crate::attachments::lifecycle::LifecyclePolicy::default(),
+            )
+            .await
+    }
+
+    async fn upload(
+        &self,
+        a: &Authority,
+        upload: attachments::Upload,
+    ) -> Result<attachments::Ticket> {
+        let attachments::Reply::Status(status) = self
+            .image_exchange(
+                a,
+                attachments::Operation::Declare {
+                    workspace: upload.workspace.clone(),
+                    descriptor: upload.descriptor.clone(),
+                },
+            )
+            .await?
+        else {
+            bail!("unexpected image declare reply");
+        };
+        let reservation = status.reservation.context("image upload not reserved")?;
+        for index in status.missing {
+            self.image_exchange(
+                a,
+                attachments::Operation::Put {
+                    workspace: upload.workspace.clone(),
+                    object: upload.object,
+                    descriptor_commitment: upload.commitment,
+                    reservation,
+                    index,
+                    record: upload.records[index].clone(),
+                },
+            )
+            .await?;
+        }
+        self.image_exchange(
+            a,
+            attachments::Operation::Complete {
+                workspace: upload.workspace,
+                object: upload.object,
+                descriptor_commitment: upload.commitment,
+                reservation,
+            },
+        )
+        .await?;
+        Ok(attachments::Ticket { reservation })
+    }
+
+    /// Like [`Self::sync`], uploading pending images from `blob_dir`.
+    pub async fn sync_images(&self, db: &Database, blob_dir: &std::path::Path) -> Result<()> {
+        self.bind(db).await?;
+        db.validate_encrypted_attachment_integrity(&self.authority())
+            .await?;
+        while self.push_one_from(db, blob_dir).await? {}
+        while self.pull_one(db, tail::PAGE_COUNT).await? {}
+        Ok(())
     }
 
     /// Fetches the page after `db`'s cursor without applying it.

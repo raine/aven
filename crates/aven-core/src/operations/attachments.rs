@@ -1,7 +1,7 @@
 use crate::operations::{RecurrenceStructuralMutation, RecurrenceTaskMutation};
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use sqlx::SqliteConnection;
 use sqlx::{AssertSqlSafe, Row};
 
@@ -16,7 +16,7 @@ use crate::attachments::validation::{
 };
 use crate::change_log::{ChangeEntity, ChangePayload, append_change, op_type};
 use crate::db::{Database, begin_immediate};
-use crate::ids::{TaskId, WorkspaceId, new_id, now};
+use crate::ids::{TaskId, WorkspaceId, new_id, normalize_utc_timestamp, now};
 use crate::types::TaskAttachment;
 use crate::workspaces::Workspace;
 
@@ -436,6 +436,13 @@ async fn add_task_attachment_inner(
 ) -> Result<AttachmentAddOutcome> {
     validate_filename(input.filename.as_deref())?;
     validate_alt_text(input.alt_text.as_deref())?;
+    let ordered_at = identity
+        .created_at
+        .map(|value| {
+            normalize_utc_timestamp(&value)
+                .with_context(|| format!("error invalid-timestamp value={value}"))
+        })
+        .transpose()?;
 
     let (stored_image, optimized_flag) = prepare_stored_image(
         input.bytes,
@@ -485,7 +492,7 @@ async fn add_task_attachment_inner(
         }
 
         let attachment_id = identity.attachment_id.unwrap_or_else(new_id);
-        let created_at = identity.created_at.unwrap_or_else(|| mutation_at.clone());
+        let created_at = ordered_at.unwrap_or_else(|| mutation_at.clone());
         record_attachment_add(
             &mut tx,
             workspace,

@@ -4,6 +4,7 @@ use sqlx::{Row, SqliteConnection};
 
 use crate::error::CoreError;
 use crate::ids::{new_id, now};
+use crate::sync::wire::ChangeWire;
 
 use super::{get_meta, set_meta};
 
@@ -34,16 +35,29 @@ pub(crate) async fn insert_change(
     entity_id: &str,
     field: Option<&str>,
     op_type: &str,
-    payload: Value,
+    payload_value: Value,
     base_version: Option<&str>,
 ) -> Result<String> {
-    let payload = serialize_local_change(conn, op_type, field, &payload).await?;
+    let payload = serialize_local_change(conn, op_type, field, &payload_value).await?;
     let change_id = new_id();
     let client_id = get_meta(conn, "client_id")
         .await?
         .context("missing client id")?;
     let local_seq = next_local_seq(conn).await?;
     let created_at = now();
+    crate::sync::wire::validate_change_timestamps(&ChangeWire {
+        change_id: change_id.clone(),
+        client_id: client_id.clone(),
+        local_seq,
+        entity_type: entity_type.into(),
+        entity_id: entity_id.into(),
+        field: field.map(str::to_owned),
+        op_type: op_type.into(),
+        payload: payload_value,
+        base_version: base_version.map(str::to_owned),
+        created_at: created_at.clone(),
+        server_seq: None,
+    })?;
     sqlx::query!(
         "INSERT INTO changes(change_id, client_id, local_seq, entity_type, entity_id, field,
          op_type, payload, base_version, created_at)
@@ -85,11 +99,11 @@ pub(crate) async fn insert_change_with_identity(
         entity_id,
         field,
         op_type,
-        payload,
+        payload: payload_value,
         base_version,
         created_at,
     } = change;
-    let payload = serialize_local_change(conn, op_type, field, &payload).await?;
+    let payload = serialize_local_change(conn, op_type, field, &payload_value).await?;
     let existing = sqlx::query(
         "SELECT entity_type, entity_id, field, op_type, payload, base_version, created_at
          FROM changes WHERE change_id = ?",
@@ -98,7 +112,7 @@ pub(crate) async fn insert_change_with_identity(
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(existing) = existing {
-        let stored = crate::sync::wire::ChangeWire {
+        let stored = ChangeWire {
             change_id: change_id.into(),
             client_id: String::new(),
             local_seq: 0,
@@ -111,7 +125,7 @@ pub(crate) async fn insert_change_with_identity(
             created_at: existing.try_get("created_at")?,
             server_seq: None,
         };
-        let incoming = crate::sync::wire::ChangeWire {
+        let incoming = ChangeWire {
             change_id: change_id.into(),
             client_id: String::new(),
             local_seq: 0,
@@ -138,6 +152,19 @@ pub(crate) async fn insert_change_with_identity(
         .await?
         .context("missing client id")?;
     let local_seq = next_local_seq(conn).await?;
+    crate::sync::wire::validate_change_timestamps(&ChangeWire {
+        change_id: change_id.into(),
+        client_id: client_id.clone(),
+        local_seq,
+        entity_type: entity_type.into(),
+        entity_id: entity_id.into(),
+        field: field.map(str::to_owned),
+        op_type: op_type.into(),
+        payload: payload_value,
+        base_version: base_version.map(str::to_owned),
+        created_at: created_at.into(),
+        server_seq: None,
+    })?;
     sqlx::query(
         "INSERT INTO changes(change_id, client_id, local_seq, entity_type, entity_id, field,
          op_type, payload, base_version, created_at)
@@ -161,6 +188,37 @@ pub(crate) async fn insert_change_with_identity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_change_with_a_time_sync_rejects_is_not_stored() {
+        let (_temp, mut conn) = crate::test_support::test_conn().await;
+        let payload = |created_at: &str| {
+            serde_json::json!({
+                "workspace_id": "0000000000000000", "workspace_key": "default",
+                "attachment_id": "AAAAAAAAAAAAAAAA", "sha256": "a".repeat(64),
+                "byte_size": 1, "media_type": "image/png", "filename": null,
+                "alt_text": null, "width": 1, "height": 1, "created_at": created_at,
+            })
+        };
+        for (created_at, accepted) in [
+            ("2026-12-20T10:00:00+00:00", false),
+            ("2026-12-20T10:00:00Z", true),
+        ] {
+            let mut tx = crate::db::begin_immediate(&mut conn).await.unwrap();
+            let result = insert_change(
+                &mut tx,
+                "task",
+                "BBBBBBBBBBBBBBBB",
+                Some("attachments"),
+                "attachment_add",
+                payload(created_at),
+                None,
+            )
+            .await;
+            assert_eq!(result.is_ok(), accepted, "{created_at}: {result:?}");
+        }
+    }
+
     #[tokio::test]
     async fn identified_retry_uses_typed_payload_equality() {
         let (_temp, mut conn) = crate::test_support::test_conn().await;

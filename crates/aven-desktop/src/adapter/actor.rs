@@ -48,7 +48,7 @@ use aven_host::sync::encrypted::{DaemonRound, DaemonSync};
 use aven_host::sync::error_explanations::ErrorAction;
 use aven_host::sync::scheduler::{ROUND_BUDGET, SyncScheduler};
 use aven_host::time_input::{parse_available_at_input, parse_due_on_input};
-use chrono::Local;
+use chrono::{Local, SecondsFormat, Utc};
 use sqlx::ConnectOptions as _;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -1124,7 +1124,7 @@ impl Actor {
         let detail = self.store.recurrence_detail_for_series(id).await?;
         let history = self
             .store
-            .recurrence_history_for_series(id, chrono::Utc::now(), 0, HISTORY)
+            .recurrence_history_for_series(id, Utc::now(), 0, HISTORY)
             .await?;
         let series = &detail.series;
         let current = detail.current_occurrence.as_ref();
@@ -1738,7 +1738,7 @@ impl Actor {
                 &blob_dir,
                 policy,
                 id,
-                Local::now().to_utc().to_rfc3339(),
+                Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true),
                 TaskAttachmentAddInput {
                     attachment_id: new_id(),
                     input: attachment_input(image, alt, optimization),
@@ -5570,6 +5570,42 @@ mod tests {
         let after = only_attachment(&actor, &id).await;
         assert_eq!(after.alt_text.as_deref(), Some("A window"));
         assert_eq!(after.sha256, before.sha256);
+    }
+
+    #[tokio::test]
+    async fn an_attached_image_and_its_edited_alt_text_reach_another_device() {
+        use aven_core::test_support::encrypted_sync::EncryptedSyncServer;
+        let (directory, mut actor, mut replies) = actor("Stored").await;
+        let id = task_id(&actor, "Stored");
+        let database = actor.store.database();
+        let blob_dir = actor.blob_dir().unwrap();
+        let server = EncryptedSyncServer::new().await;
+        let pending = PendingImage {
+            name: "chart.png".to_string(),
+            bytes: Arc::new(png()),
+            pasted: false,
+        };
+        run(&mut actor, Command::AddImage(id.clone(), pending)).await;
+        server.sync_images(&database, &blob_dir).await.unwrap();
+
+        bodies(&mut replies);
+        run(&mut actor, Command::LoadDetail(id.clone())).await;
+        let image = detail_in(bodies(&mut replies)).images[0].id.clone();
+        let command = Command::SetImageAlt(id.clone(), image, "A chart".to_string());
+        run(&mut actor, command).await;
+        server.sync_images(&database, &blob_dir).await.unwrap();
+
+        let other = aven_core::db::Database::open(&directory.path().join("other.sqlite"))
+            .await
+            .unwrap();
+        server.sync(&other).await.unwrap();
+        let workspace = other.list_workspaces().await.unwrap().remove(0);
+        let images = other
+            .attachment_read_items_by_task(directory.path(), &workspace.id, &id, false)
+            .await
+            .unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].attachment.alt_text.as_deref(), Some("A chart"));
     }
 
     #[tokio::test]

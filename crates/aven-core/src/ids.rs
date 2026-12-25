@@ -365,6 +365,26 @@ pub fn now() -> String {
     now_utc().to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+/// Whether `value` is an RFC 3339 instant written in UTC with a `Z` suffix, the
+/// only form synced changes may carry.
+pub(crate) fn is_utc_timestamp(value: &str) -> bool {
+    value.ends_with('Z') && DateTime::parse_from_rfc3339(value).is_ok()
+}
+
+/// Rewrites an RFC 3339 instant into the form synced changes carry, or returns
+/// None when `value` is not one. Accepted values are returned unchanged.
+///
+/// Rewritten values always have nine fractional digits. Stored timestamps are
+/// ordered as text, where `Z` sorts after digits, so dropping trailing zeros
+/// could swap two values.
+pub(crate) fn normalize_utc_timestamp(value: &str) -> Option<String> {
+    if is_utc_timestamp(value) {
+        return Some(value.to_string());
+    }
+    let instant = DateTime::parse_from_rfc3339(value).ok()?;
+    Some(instant.to_utc().to_rfc3339_opts(SecondsFormat::Nanos, true))
+}
+
 pub fn new_id() -> String {
     let mut bytes = [0u8; 10];
     fill_random(&mut bytes).expect("fill random bytes");
@@ -403,6 +423,34 @@ mod tests {
         assert_eq!(timestamp, parsed.to_rfc3339_opts(SecondsFormat::Secs, true));
         assert_eq!(parsed.nanosecond(), 0);
         assert!(parsed >= before && parsed <= after);
+    }
+
+    #[test]
+    fn normalized_timestamps_keep_their_instant_and_text_order() {
+        for accepted in ["2026-07-28T06:41:44Z", "2026-07-28T06:41:44.123456Z"] {
+            assert_eq!(normalize_utc_timestamp(accepted).unwrap(), accepted);
+        }
+        let ascending = [
+            "2026-07-28T06:41:44+00:00",
+            "2026-07-28T06:41:44.123+00:00",
+            "2026-07-28T06:41:44.123456+00:00",
+            "2026-07-28T06:41:44.123456789+00:00",
+            "2026-07-28T06:41:45+00:00",
+        ];
+        let normalized = ascending.map(|value| normalize_utc_timestamp(value).unwrap());
+        assert!(normalized.windows(2).all(|pair| pair[0] < pair[1]));
+        for (before, after) in ascending.iter().zip(&normalized) {
+            assert!(is_utc_timestamp(after));
+            assert_eq!(
+                DateTime::parse_from_rfc3339(before).unwrap(),
+                DateTime::parse_from_rfc3339(after).unwrap()
+            );
+        }
+        assert_eq!(
+            normalize_utc_timestamp("2026-07-28T09:41:44+03:00").unwrap(),
+            "2026-07-28T06:41:44.000000000Z"
+        );
+        assert_eq!(normalize_utc_timestamp("yesterday"), None);
     }
 
     #[test]
