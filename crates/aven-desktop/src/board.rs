@@ -1,5 +1,6 @@
 //! The columns layout: the view's groups side by side, with cards to drag.
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use accesskit::Role;
 use aven_core::choices::TaskStatus;
@@ -43,6 +44,7 @@ pub(crate) struct Board {
 struct Gesture {
     travel: Point<f32>,
     axis: Option<Axis>,
+    last: Option<Instant>,
 }
 
 impl Gesture {
@@ -50,8 +52,10 @@ impl Gesture {
     const MEMORY: f32 = 0.8;
     /// How many times farther the other axis has to go to take over.
     const TURN: f32 = 1.5;
+    /// A pause that ends a gesture. Wayland and X11 report no phases.
+    const GAP: Duration = Duration::from_millis(250);
 
-    fn axis(&mut self, event: &ScrollEvent, delta: Point<Pixels>) -> Axis {
+    fn axis(&mut self, event: &ScrollEvent, delta: Point<Pixels>, now: Instant) -> Axis {
         let (x, y) = (f32::from(delta.x.abs()), f32::from(delta.y.abs()));
         let longer = |x: f32, y: f32| {
             if x > y {
@@ -66,9 +70,11 @@ impl Gesture {
             return longer(x, y);
         }
         // Momentum follows the fingers' lift and keeps their axis.
-        if event.touch_phase == TouchPhase::Started {
+        let paused = |last| now.saturating_duration_since(last) >= Self::GAP;
+        if event.touch_phase == TouchPhase::Started || self.last.is_some_and(paused) {
             *self = Self::default();
         }
+        self.last = Some(now);
         self.travel = point(
             self.travel.x * Self::MEMORY + x,
             self.travel.y * Self::MEMORY + y,
@@ -181,9 +187,9 @@ impl Board {
     /// Scrolls along the gesture's axis: the column under the pointer, or the
     /// columns sideways. Returns whether anything moved, and whether the event
     /// is used up.
-    fn scroll(&mut self, column: usize, event: &ScrollEvent) -> (bool, bool) {
+    fn scroll(&mut self, column: usize, event: &ScrollEvent, now: Instant) -> (bool, bool) {
         let delta = event.delta.pixel_delta(px(UI_LINE_HEIGHT).round());
-        if self.gesture.axis(event, delta) == Axis::Horizontal {
+        if self.gesture.axis(event, delta, now) == Axis::Horizontal {
             let before = self.across.offset();
             let max = self.across.max_offset().x;
             let x = (before.x + delta.x).clamp(-max, gpui::px(0.));
@@ -459,7 +465,9 @@ impl Root {
         // Over the list, so that wheel events get here before it sees them.
         let wheel = div().absolute().inset_0().on_scroll(cx.listener(
             move |this, event: &ScrollEvent, _, cx| {
-                let (moved, used) = this.board.scroll(index, event);
+                let (moved, used) = this
+                    .board
+                    .scroll(index, event, cx.background_executor().now());
                 if used {
                     cx.stop_propagation();
                 }

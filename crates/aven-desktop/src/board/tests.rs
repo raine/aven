@@ -1,5 +1,7 @@
 //! The columns layout: its scroll bookkeeping, and the whole window driven
 //! with wheel, trackpad, pointer and keyboard events.
+use std::time::Duration;
+
 use aven_core::choices::TaskPriority;
 use aven_host::store::TaskQuery;
 use gpui::{
@@ -796,4 +798,21 @@ fn a_card_revealed_behind_an_open_task_moves_no_columns_later(cx: &mut TestAppCo
     window.take(&all);
     let across = window.board(|board| board.across.offset().x);
     assert_eq!(across, gpui::px(0.));
+}
+
+#[gpui::test]
+fn a_pause_ends_a_gesture_that_reports_no_phases(cx: &mut TestAppContext) {
+    let mut window = BoardWindow::open(snapshot(100), NARROW, cx);
+    let at = window.in_column(1);
+    for _ in 0..20 {
+        window.packet(at, 0., -20., TouchPhase::Moved);
+    }
+    window.cx.executor().advance_clock(Duration::from_secs(1));
+    let still = window.top(1);
+    for _ in 0..5 {
+        window.packet(at, -6., -1., TouchPhase::Moved);
+    }
+    assert_eq!(window.top(1), still);
+    let across = window.board(|board| board.across.offset().x);
+    assert_eq!(across, gpui::px(-30.));
 }
