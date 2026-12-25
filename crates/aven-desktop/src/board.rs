@@ -5,9 +5,9 @@ use accesskit::Role;
 use aven_core::choices::TaskStatus;
 use aven_core::ids::TaskId;
 use gpui::{
-    Axis, Context, FontWeight, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
-    Pixels, Point, Render, ScrollDelta, ScrollEvent, ScrollHandle, TouchPhase, Window, div, list,
-    point, prelude::*,
+    App, Axis, Context, FontWeight, ListAlignment, ListOffset, ListState, MouseButton,
+    MouseDownEvent, Pixels, Point, Render, ScrollDelta, ScrollEvent, ScrollHandle, TouchPhase,
+    Window, canvas, div, list, point, prelude::*,
 };
 
 use crate::adapter::{Group, Snapshot, TaskRow};
@@ -32,6 +32,8 @@ pub(crate) struct Board {
     across: ScrollHandle,
     /// Holds a trackpad gesture to one axis, whichever column it is over.
     gesture: Gesture,
+    /// A card to bring into view once its column has measured it.
+    awaited: Option<TaskId>,
 }
 
 /// The axis a scroll gesture follows, from its recent travel. GPUI's
@@ -137,20 +139,41 @@ impl Board {
     }
 
     /// Scrolls everything back to the start.
-    pub(crate) fn rewind(&self) {
-        self.across.set_offset(Point::default());
+    pub(crate) fn rewind(&mut self) {
+        // A fresh handle also forgets a column it was asked to scroll to.
+        self.across = ScrollHandle::new();
+        self.awaited = None;
         for column in &self.columns {
             column.list.scroll_to(ListOffset::default());
         }
     }
 
+    fn find(&self, id: &TaskId) -> Option<(usize, usize)> {
+        self.columns.iter().enumerate().find_map(|(index, column)| {
+            let card = column.cards.iter().position(|card| card.id == *id)?;
+            Some((index, card))
+        })
+    }
+
     /// Scrolls as little as shows all of the card.
-    pub(crate) fn reveal(&self, id: &TaskId) {
-        for (index, column) in self.columns.iter().enumerate() {
-            if let Some(card) = column.cards.iter().position(|card| card.id == *id) {
-                self.across.scroll_to_item(index);
-                column.reveal(card);
-                return;
+    pub(crate) fn reveal(&mut self, id: &TaskId) {
+        self.awaited = None;
+        if let Some((index, card)) = self.find(id) {
+            self.across.scroll_to_item(index);
+            // A card that just arrived may be in view already.
+            if !self.columns[index].reveal(card) {
+                self.awaited = Some(id.clone());
+            }
+        }
+    }
+
+    /// Reveals the awaited card after a layout, which measured it if it is
+    /// anywhere near the view.
+    fn reveal_awaited(&mut self) {
+        if let Some((index, card)) = self.awaited.take().and_then(|id| self.find(&id)) {
+            let column = &self.columns[index];
+            if !column.reveal(card) {
+                column.scroll_to_card(card);
             }
         }
     }
@@ -286,21 +309,26 @@ impl Column {
         });
     }
 
-    fn reveal(&self, card: usize) {
+    /// Scrolls as little as shows all of the card. Returns false if that takes
+    /// a height the column has not measured.
+    fn reveal(&self, card: usize) -> bool {
         let view = self.list.viewport_bounds();
-        match self.list.bounds_for_item(card) {
-            Some(bounds) if bounds.top() >= view.top() => {
-                let hidden = bounds.bottom() + px(CARD_GAP) - view.bottom();
-                if hidden > gpui::px(0.) {
-                    self.list.scroll_by(hidden.min(bounds.top() - view.top()));
-                }
-            }
-            // Above the viewport, or too far below it to have been measured.
-            _ => self.list.scroll_to(ListOffset {
-                item_ix: card,
-                offset_in_item: gpui::px(0.),
-            }),
+        if card < self.list.logical_scroll_top().item_ix {
+            self.scroll_to_card(card);
+            return true;
         }
+        let Some(bounds) = self.list.bounds_for_item(card) else {
+            return false;
+        };
+        if bounds.top() < view.top() {
+            self.scroll_to_card(card);
+            return true;
+        }
+        let hidden = bounds.bottom() + px(CARD_GAP) - view.bottom();
+        if hidden > gpui::px(0.) {
+            self.list.scroll_by(hidden.min(bounds.top() - view.top()));
+        }
+        true
     }
 }
 
@@ -440,13 +468,30 @@ impl Root {
                 }
             },
         ));
+        let awaited = (self.board.awaited.as_ref())
+            .and_then(|id| self.board.find(id))
+            .is_some_and(|(column, _)| column == index);
+        let reveal = awaited.then(|| {
+            let root = cx.weak_entity();
+            let after_layout = move |_, _: &mut Window, cx: &mut App| {
+                cx.defer(move |cx| {
+                    root.update(cx, |root, cx| {
+                        root.board.reveal_awaited();
+                        cx.notify();
+                    })
+                    .ok();
+                });
+            };
+            canvas(after_layout, |_, (), _, _| {}).absolute().size_0()
+        });
         let cards = div()
             .id(("column-cards", index))
             .relative()
             .flex_1()
             .min_h_0()
             .child(cards)
-            .child(wheel);
+            .child(wheel)
+            .children(reveal);
         div()
             .id(("column", index))
             .role(Role::List)

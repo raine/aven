@@ -344,6 +344,22 @@ impl BoardWindow {
         self.cx.run_until_parked();
     }
 
+    /// Takes the list a new task arrived in and selects the task, as the store
+    /// reports a task made here: with no frame between the two.
+    fn create(&mut self, snapshot: &Snapshot, id: &TaskId) {
+        let list = ReplyBody::List(Box::new(snapshot.clone()));
+        let replies = [list, ReplyBody::Select(id.clone())];
+        self.window
+            .update(&mut self.cx, |root, window, cx| {
+                for body in replies {
+                    let request = u64::MAX;
+                    root.take_reply(Reply { request, body }, window, cx);
+                }
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
     /// Fails unless all of a card is inside its column's viewport.
     fn assert_in_view(&mut self, column: usize, card: usize) {
         let bounds = self.card(column, card).expect("a card on screen");
@@ -747,4 +763,37 @@ fn a_flick_after_a_jump_does_not_skip_the_cards_between(cx: &mut TestAppContext)
     let down = window.top(1).item_ix;
     assert!((15..50).contains(&down), "{down}");
     window.check(&snapshot);
+}
+
+#[gpui::test]
+fn a_new_task_already_in_view_scrolls_nothing(cx: &mut TestAppContext) {
+    let mut snapshot = snapshot(60);
+    let mut window = BoardWindow::open(snapshot.clone(), WIDE, cx);
+    for (row, shown) in [(3, true), (40, false)] {
+        let before = window.top(0);
+        snapshot.tasks.push(task(1000 + row, TaskStatus::Inbox));
+        let new = snapshot.tasks.len() - 1;
+        snapshot.groups[0].rows.insert(row, new);
+        window.create(&snapshot, &snapshot.tasks[new].id);
+        assert_eq!(window.selected(), snapshot.tasks[new].id);
+        window.assert_in_view(0, row);
+        assert_eq!(window.top(0) == before, shown);
+    }
+}
+
+#[gpui::test]
+fn a_card_revealed_behind_an_open_task_moves_no_columns_later(cx: &mut TestAppContext) {
+    let mut snapshot = snapshot(3);
+    let all = snapshot.clone();
+    let mut window = BoardWindow::open(snapshot.clone(), NARROW, cx);
+    window.cx.simulate_keystrokes("enter");
+    for _ in 0..11 {
+        window.cx.simulate_keystrokes("j");
+    }
+    snapshot.groups.truncate(2);
+    window.take(&snapshot);
+    window.cx.simulate_keystrokes("escape");
+    window.take(&all);
+    let across = window.board(|board| board.across.offset().x);
+    assert_eq!(across, gpui::px(0.));
 }

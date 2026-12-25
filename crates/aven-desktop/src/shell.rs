@@ -1313,7 +1313,7 @@ impl Root {
 
     /// Brings the selected card into view in the columns layout. Pointing at a
     /// card leaves the columns still, so only the keyboard and jumps do this.
-    pub(crate) fn reveal_card(&self) {
+    pub(crate) fn reveal_card(&mut self) {
         if let Some(id) = &self.session.selected {
             self.board.reveal(id);
         }
