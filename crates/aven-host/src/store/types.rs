@@ -671,6 +671,30 @@ pub struct TuiDatabaseStats {
     pub latest_updated_at: Option<String>,
 }
 
+/// What the service manager says about the background service.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DaemonService {
+    /// Not asked yet.
+    #[default]
+    Checking,
+    /// The service manager could not be asked.
+    Unavailable,
+    NotInstalled,
+    NotRunning,
+    Running,
+}
+
+impl DaemonService {
+    pub fn new(status: anyhow::Result<crate::daemon::ServiceStatus>) -> Self {
+        match status {
+            Err(_) => Self::Unavailable,
+            Ok(service) if !service.installed => Self::NotInstalled,
+            Ok(service) if service.running == Some(true) => Self::Running,
+            Ok(_) => Self::NotRunning,
+        }
+    }
+}
+
 /// Local sync state read from the database, configuration, and protected
 /// membership; contacts no server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -685,7 +709,7 @@ pub struct TuiSyncStatus {
     pub interval_seconds: u64,
     pub daemon_wake: SyncStatusCheck,
     pub daemon_sync: aven_core::local_state::DaemonSyncState,
-    pub daemon_service: Option<crate::status::DaemonStatusReport>,
+    pub daemon_service: DaemonService,
     pub protected_storage: SyncStatusCheck,
     pub pending_changes: i64,
     pub conflicts: i64,
@@ -715,7 +739,7 @@ impl Default for TuiSyncStatus {
             interval_seconds: 30,
             daemon_wake: SyncStatusCheck::new(true, "not checked"),
             daemon_sync: Default::default(),
-            daemon_service: None,
+            daemon_service: DaemonService::default(),
             protected_storage: SyncStatusCheck::new(true, "available"),
             pending_changes: 0,
             conflicts: 0,

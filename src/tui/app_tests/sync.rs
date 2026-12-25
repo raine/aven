@@ -799,3 +799,86 @@ async fn protected_config_prevents_runtime_sync_and_service_installation() {
         "sync:\n  enabled: false\n"
     );
 }
+
+static DAEMON_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DAEMON_QUESTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn fake_daemon_status() -> Result<aven_host::daemon::ServiceStatus> {
+    use std::sync::atomic::Ordering::SeqCst;
+    DAEMON_QUESTIONS.fetch_add(1, SeqCst);
+    let running = DAEMON_RUNNING.load(SeqCst);
+    Ok(aven_host::daemon::ServiceStatus {
+        platform_supported: true,
+        installed: true,
+        loaded: Some(running),
+        running: Some(running),
+        service_path: Default::default(),
+        program: None,
+        current_executable: Default::default(),
+        program_matches_current: Some(true),
+        bundle_migration_pending: None,
+        turned_off_in_login_items: None,
+        stdout_path: None,
+        stderr_path: None,
+    })
+}
+
+async fn settle_daemon_service(app: &mut App) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            app.poll_daemon_service().await;
+            if !app.daemon_service.work_pending() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the daemon check settles");
+}
+
+#[tokio::test]
+async fn only_an_open_sync_dialog_asks_for_the_daemon_and_keeps_it_current() {
+    use crate::tui::store::DaemonService;
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut app = test_app().await;
+    app.daemon_service.ask_with_for_test(fake_daemon_status);
+
+    app.refresh().await.unwrap();
+    settle_daemon_service(&mut app).await;
+    assert_eq!(DAEMON_QUESTIONS.load(SeqCst), 0);
+
+    app.show_sync_dialog();
+    assert_eq!(
+        app.store.sync_status.daemon_service,
+        DaemonService::Checking
+    );
+    settle_daemon_service(&mut app).await;
+    assert_eq!(
+        app.store.sync_status.daemon_service,
+        DaemonService::NotRunning
+    );
+    settle_daemon_service(&mut app).await;
+    assert_eq!(DAEMON_QUESTIONS.load(SeqCst), 1);
+
+    // A refresh keeps the answer on screen until the next one arrives.
+    DAEMON_RUNNING.store(true, SeqCst);
+    app.refresh().await.unwrap();
+    assert_eq!(
+        app.store.sync_status.daemon_service,
+        DaemonService::NotRunning
+    );
+    settle_daemon_service(&mut app).await;
+    assert_eq!(app.store.sync_status.daemon_service, DaemonService::Running);
+    assert_eq!(DAEMON_QUESTIONS.load(SeqCst), 2);
+
+    app.overlay = None;
+    app.refresh().await.unwrap();
+    settle_daemon_service(&mut app).await;
+    assert_eq!(DAEMON_QUESTIONS.load(SeqCst), 2);
+    app.show_sync_dialog();
+    assert_eq!(
+        app.store.sync_status.daemon_service,
+        DaemonService::Checking
+    );
+}

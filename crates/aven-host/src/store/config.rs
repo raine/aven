@@ -5,7 +5,7 @@ use crate::operations::{
 };
 
 use super::TuiStore;
-use super::types::{SyncStatusCheck, TuiSyncStatus};
+use super::types::{DaemonService, SyncStatusCheck, TuiSyncStatus};
 
 impl TuiStore {
     pub fn config_info_lines(&self) -> Result<Vec<String>> {
@@ -38,6 +38,12 @@ impl TuiStore {
         invitation: Option<crate::sync::encrypted::InvitationStatus>,
     ) {
         self.projection.sync_status.invitation = invitation;
+    }
+
+    /// Refreshes keep this until it is set again, because asking the service
+    /// manager starts processes and only the Sync dialog shows the answer.
+    pub fn set_daemon_service(&mut self, service: DaemonService) {
+        self.projection.sync_status.daemon_service = service;
     }
 }
 
@@ -105,11 +111,6 @@ pub(super) async fn load_sync_status(
         .await?
         .map(|deletion| deletion.at);
     let daemon_sync = database.daemon_sync_state().await?;
-    let daemon_service = tokio::task::spawn_blocking(crate::daemon::status_snapshot)
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .map(|service| crate::status::build_daemon_status(config, service));
     Ok(TuiSyncStatus {
         enabled: config.sync.enabled,
         runtime_allowed: config.sync_is_allowed(),
@@ -118,7 +119,7 @@ pub(super) async fn load_sync_status(
         interval_seconds: config.sync_interval_seconds(),
         daemon_wake,
         daemon_sync,
-        daemon_service,
+        daemon_service: previous.daemon_service,
         protected_storage,
         pending_changes: persistence.pending_changes,
         conflicts: persistence.conflicts,

@@ -9,6 +9,7 @@ use crate::tui::overlay::{
     SyncDialogState, SyncDialogView, SyncPage, handle_sync_dialog_key, paste_into_sync_dialog,
     sync_actions,
 };
+use crate::tui::store::DaemonService;
 use crate::tui::sync_operations::{OperationEvent, OperationKind, OperationResult};
 
 impl App {
@@ -248,6 +249,7 @@ impl App {
         config.sync.enabled = true;
         self.set_config(config.clone());
         self.store.refresh_sync_status().await?;
+        self.daemon_service.ask_again();
 
         let db_path = self.store.database_path().to_path_buf();
         match automatic_sync_service(target.service_db.as_deref(), &db_path) {
@@ -413,6 +415,23 @@ impl App {
             Ok(()) => self.set_success("copied device ID"),
             Err(error) => self.set_warning(format!("could not copy device ID: {error:#}")),
         }
+    }
+
+    /// Keeps the background service's state current while the Sync dialog shows
+    /// it: asked when the dialog opens and after each refresh.
+    pub(super) async fn poll_daemon_service(&mut self) -> bool {
+        if !matches!(self.overlay, Some(OverlayState::Sync(_))) {
+            // The next dialog says it is checking instead of showing old news.
+            self.daemon_service.stop();
+            self.store.set_daemon_service(DaemonService::Checking);
+            return false;
+        }
+        let answer = self.daemon_service.poll(self.store.last_refresh).await;
+        let changed = answer.filter(|answer| *answer != self.store.sync_status.daemon_service);
+        if let Some(service) = changed {
+            self.store.set_daemon_service(service);
+        }
+        changed.is_some()
     }
 
     /// Applies finished work and stage changes. Joining refreshes once tasks

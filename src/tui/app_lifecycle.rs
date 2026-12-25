@@ -173,6 +173,11 @@ impl App {
                 }
             }
 
+            // After the refresh, which makes an open Sync dialog ask again.
+            if self.poll_daemon_service().await {
+                needs_redraw = true;
+            }
+
             if self.clear_expired_notification() {
                 needs_redraw = true;
             }
@@ -898,6 +903,7 @@ impl App {
             || self.sync.work_pending()
             || self.invite.work_pending()
             || self.sync_ops.work_pending()
+            || self.daemon_service.work_pending()
             || self.gist.work_pending()
             || self.update.work_pending()
             || self.reminder_hint.work_pending()

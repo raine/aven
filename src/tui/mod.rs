@@ -43,6 +43,7 @@ mod config_overlay;
 mod conflict_flow;
 mod custom_command;
 mod custom_command_runtime;
+mod daemon_service_check;
 mod detail_selection;
 mod detail_session;
 mod event;

@@ -49,12 +49,13 @@ pub use task_list_view::{TaskGroupRow, TaskListRow, TaskListView, local_date};
 #[cfg(any(test, feature = "test-support"))]
 pub use types::SyncStatusCheck;
 pub use types::{
-    ClosedTaskVisibility, ConflictTarget, DetailRevision, MainRowAnchor, MainRowIdentity,
-    MainRowPosition, MainRowSelection, MutationMessage, RecurringSeriesViewState, SearchPreview,
-    SelectionRestore, SidebarEntry, SidebarEntryTarget, SidebarSection, TaskFilterModifiers,
-    TaskLayout, TaskListRenderMode, TaskOrder, TaskProjection, TaskProjectionOrigin, TaskQuery,
-    TaskScope, TaskScopeTarget, TaskViewState, TuiDatabaseStats, TuiSyncStatus, UndoPresentation,
-    committed_mutation_error, mutation_committed,
+    ClosedTaskVisibility, ConflictTarget, DaemonService, DetailRevision, MainRowAnchor,
+    MainRowIdentity, MainRowPosition, MainRowSelection, MutationMessage, RecurringSeriesViewState,
+    SearchPreview, SelectionRestore, SidebarEntry, SidebarEntryTarget, SidebarSection,
+    TaskFilterModifiers, TaskLayout, TaskListRenderMode, TaskOrder, TaskProjection,
+    TaskProjectionOrigin, TaskQuery, TaskScope, TaskScopeTarget, TaskViewState, TuiDatabaseStats,
+    TuiSyncStatus, UndoPresentation, committed_mutation_error,
+    mutation_committed,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use types::{DatabaseStatsPriorityCounts, DatabaseStatsStatusCounts};

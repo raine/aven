@@ -20,7 +20,7 @@ use crate::tui::overlay::{
     AutomaticSyncService, InvitationKind, SecretText, SyncAction, SyncDialogView, SyncPage,
     dialog_area, sync_actions,
 };
-use crate::tui::store::TuiSyncStatus;
+use crate::tui::store::{DaemonService, TuiSyncStatus};
 use crate::tui::sync_errors::JOIN_TIMEOUT_EXPIRED;
 use crate::tui::sync_operations::{
     DrainSummary, OperationFailure, OperationKind, OperationResult, RunningOperation, SyncActivity,
@@ -1600,18 +1600,13 @@ fn detail_lines(theme: &Theme, status: &TuiSyncStatus, width: usize) -> Vec<Line
             width,
         ));
     }
-    let daemon = status
-        .daemon_service
-        .as_ref()
-        .map_or("unavailable", |service| {
-            if !service.installed {
-                "not installed"
-            } else if service.running == Some(true) {
-                "running"
-            } else {
-                "not running"
-            }
-        });
+    let daemon = match status.daemon_service {
+        DaemonService::Checking => "checking",
+        DaemonService::Unavailable => "unavailable",
+        DaemonService::NotInstalled => "not installed",
+        DaemonService::NotRunning => "not running",
+        DaemonService::Running => "running",
+    };
     lines.extend(wrapped_row(theme, "Daemon", daemon, theme.muted(), width));
     let now = chrono::Utc::now().timestamp();
     let last_sync = status.daemon_sync.last_success_at.map_or_else(
