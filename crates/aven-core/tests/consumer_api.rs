@@ -1524,6 +1524,7 @@ async fn consumer_api_owns_recurrence_lifecycle_reports_and_mutation_routing() {
         .await
         .unwrap();
     assert!(edited.changed);
+    assert_eq!(edited.series.available_local_time, None);
     assert_eq!(
         store
             .fetch_task(&workspace.id, &created.task.id)

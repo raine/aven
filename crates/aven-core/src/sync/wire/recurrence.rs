@@ -384,7 +384,7 @@ fn recurrence_date_payload(key: &str, payload: &Value) -> Result<NaiveDate> {
 
 fn validate_local_time(value: &str) -> Result<NaiveTime> {
     NaiveTime::parse_from_str(value, "%H:%M:%S")
-        .context("error invalid-sync-change recurrence-local-time")
+        .map_err(|_| InvalidTime("recurrence-local-time".into()).into())
 }
 
 #[cfg(test)]

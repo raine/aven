@@ -545,3 +545,33 @@ fn ordinary_tasks_keep_compatible_behavior_and_json_shape() {
     ok(env.aven(&db, ["delete", task_ref]));
     ok(env.aven(&db, ["restore", task_ref]));
 }
+
+#[test]
+fn a_time_cleared_from_the_command_line_syncs() {
+    use aven_core::test_support::encrypted_sync::EncryptedSyncServer;
+
+    let env = TestEnv::new();
+    let db = env.db("recurrence-clear-time.sqlite");
+    let peer = env.db("recurrence-clear-time-peer.sqlite");
+    let (series_ref, _) = add_daily(&env, &db, "Daily review");
+    ok(env.aven(&db, ["recur", "edit", &series_ref, "--repeat-at", "09:00"]));
+    contains_all(
+        &ok(env.aven(&db, ["recur", "show", &series_ref])),
+        &["available_at=09:00"],
+    );
+    ok(env.aven(&db, ["recur", "edit", &series_ref, "--repeat-at", "none"]));
+
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let server = EncryptedSyncServer::new().await;
+        for path in [&db, &peer] {
+            let database = Database::open(path).await.unwrap();
+            server.sync(&database).await.unwrap();
+        }
+    });
+    for path in [&db, &peer] {
+        contains_all(
+            &ok(env.aven(path, ["recur", "show", &series_ref])),
+            &["available_at=slot-boundary"],
+        );
+    }
+}

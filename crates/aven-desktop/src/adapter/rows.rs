@@ -790,7 +790,7 @@ pub(super) fn priority_label(priority: TaskPriority) -> String {
 /// The slot after a series' current one, while it still has any.
 pub(super) fn series_schedule(series: &aven_core::types::RecurrenceSeries) -> String {
     let time = series
-        .available_local_time
+        .shown_local_time()
         .map(|time| time.format("%H:%M").to_string())
         .unwrap_or_default();
     let due = match series.due_policy {

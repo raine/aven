@@ -389,24 +389,25 @@ fn required_timestamp_payload(key: &str, payload: &Value) -> Result<String> {
     Ok(value)
 }
 
-/// A change timestamp is not an RFC 3339 instant in UTC with a `Z` suffix.
+/// A change holds a timestamp that is not an RFC 3339 instant in UTC with a `Z`
+/// suffix, or a local time that is not `HH:MM:SS`.
 #[derive(Debug)]
-struct InvalidTimestamp(String);
+struct InvalidTime(String);
 
-impl std::fmt::Display for InvalidTimestamp {
+impl std::fmt::Display for InvalidTime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "error invalid-sync-change {} invalid-timestamp", self.0)
+        write!(f, "error invalid-sync-change {}", self.0)
     }
 }
 
-impl std::error::Error for InvalidTimestamp {}
+impl std::error::Error for InvalidTime {}
 
-/// Refuses a change whose timestamp sync would reject. Sync validates every
+/// Refuses a change holding a time sync would reject. Sync validates every
 /// pending change before sending any, so storing one stops the whole queue.
 /// Other shape errors are left to sync's own validation.
-pub(crate) fn validate_change_timestamps(change: &ChangeWire) -> Result<()> {
+pub(crate) fn validate_change_times(change: &ChangeWire) -> Result<()> {
     match validate_local_change_shape(change) {
-        Err(error) if error.is::<InvalidTimestamp>() => Err(error),
+        Err(error) if error.is::<InvalidTime>() => Err(error),
         _ => Ok(()),
     }
 }
@@ -415,7 +416,7 @@ fn validate_timestamp_value(label: &str, value: &str) -> Result<()> {
     if crate::ids::is_utc_timestamp(value) {
         Ok(())
     } else {
-        Err(InvalidTimestamp(label.to_string()).into())
+        Err(InvalidTime(format!("{label} invalid-timestamp")).into())
     }
 }
 

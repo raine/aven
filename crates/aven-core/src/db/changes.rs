@@ -45,7 +45,7 @@ pub(crate) async fn insert_change(
         .context("missing client id")?;
     let local_seq = next_local_seq(conn).await?;
     let created_at = now();
-    crate::sync::wire::validate_change_timestamps(&ChangeWire {
+    crate::sync::wire::validate_change_times(&ChangeWire {
         change_id: change_id.clone(),
         client_id: client_id.clone(),
         local_seq,
@@ -152,7 +152,7 @@ pub(crate) async fn insert_change_with_identity(
         .await?
         .context("missing client id")?;
     let local_seq = next_local_seq(conn).await?;
-    crate::sync::wire::validate_change_timestamps(&ChangeWire {
+    crate::sync::wire::validate_change_times(&ChangeWire {
         change_id: change_id.into(),
         client_id: client_id.clone(),
         local_seq,
@@ -216,6 +216,26 @@ mod tests {
             )
             .await;
             assert_eq!(result.is_ok(), accepted, "{created_at}: {result:?}");
+        }
+        for (time, accepted) in [("", false), ("00:00:00", true)] {
+            let mut tx = crate::db::begin_immediate(&mut conn).await.unwrap();
+            let result = insert_change(
+                &mut tx,
+                "recurrence_series",
+                "BBBBBBBBBBBBBBBB",
+                None,
+                "update_recurrence_template",
+                serde_json::json!({
+                    "workspace_id": "0000000000000000", "workspace_key": "default",
+                    "fields": [["available_local_time", time]],
+                    "base_versions": {"available_local_time": null},
+                    "labels_changed": false, "labels": [],
+                    "updated_at": "2026-12-20T10:00:00Z",
+                }),
+                None,
+            )
+            .await;
+            assert_eq!(result.is_ok(), accepted, "{time:?}: {result:?}");
         }
     }
 

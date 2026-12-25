@@ -19,7 +19,7 @@ use super::{
     CreateRecurrenceSeriesParams, RecurrenceCreateOutcome, RecurrenceTemplateUpdateOutcome,
     SERIES_TEMPLATE_FIELDS, UpdateRecurrenceTemplateParams, ensure_no_series_conflict,
     format_local_time, format_utc, load_series, load_series_labels, materialize_occurrence,
-    recurrence_series_ref, utc_now,
+    recurrence_series_ref, template_local_time, utc_now,
 };
 
 pub async fn create_recurrence_series(
@@ -251,8 +251,8 @@ pub async fn update_recurrence_template(
         values.push(("initial_status", status));
     }
     if let Some(time) = update.available_local_time {
-        let value = format_local_time(time);
-        if value != format_local_time(current.available_local_time) {
+        let value = template_local_time(time);
+        if value != template_local_time(current.available_local_time) {
             values.push(("available_local_time", value));
         }
     }

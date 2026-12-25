@@ -88,7 +88,7 @@ async fn show(database: &Database, workspace: &Workspace, args: RecurShowArgs) -
             detail.series.priority,
             detail.series.start_on,
             detail.series.timezone,
-            format_local_time(detail.series.available_local_time),
+            format_local_time(detail.series.shown_local_time()),
             due_policy_label(detail.series.due_policy),
         );
         println!(
@@ -509,7 +509,7 @@ fn series_summary_json(item: &RecurrenceSeriesSummary) -> SeriesSummaryJson {
         rule: item.rule_label.clone(),
         timezone: item.series.timezone.to_string(),
         start_on: item.series.start_on.to_string(),
-        available_at: format_local_time(item.series.available_local_time),
+        available_at: format_local_time(item.series.shown_local_time()),
         due: due_policy_label(item.series.due_policy).to_string(),
         current_task_ref: item.current_task_ref.clone(),
         current_slot_on: item.current_slot_on.clone(),

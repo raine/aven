@@ -186,6 +186,12 @@ async fn resolve_recurrence_template_conflict(
     field: &str,
     value: &str,
 ) -> Result<()> {
+    let start_of_day = crate::operations::recurrence::template_local_time(None);
+    let value = if field == "available_local_time" && value.is_empty() {
+        &start_of_day
+    } else {
+        value
+    };
     let updated_at = now();
     let (fields, labels, labels_changed) = if field == "labels" {
         let labels: Vec<String> = serde_json::from_str(value)?;

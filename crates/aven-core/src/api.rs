@@ -2117,6 +2117,9 @@ pub struct RecurrenceSeriesRecord {
 
 impl From<RecurrenceSeries> for RecurrenceSeriesRecord {
     fn from(value: RecurrenceSeries) -> Self {
+        let available_local_time = value
+            .shown_local_time()
+            .map(|time| time.format("%H:%M:%S").to_string());
         Self {
             workspace_id: value.workspace_id,
             id: value.id,
@@ -2128,9 +2131,7 @@ impl From<RecurrenceSeries> for RecurrenceSeriesRecord {
             rule: value.rule.into(),
             timezone: value.timezone.to_string(),
             start_on: value.start_on.to_string(),
-            available_local_time: value
-                .available_local_time
-                .map(|time| time.format("%H:%M:%S").to_string()),
+            available_local_time,
             due_policy: value.due_policy,
             state: value.state,
             stopped_at: value.stopped_at,

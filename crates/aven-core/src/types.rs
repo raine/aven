@@ -59,6 +59,13 @@ impl RecurrenceSeries {
             self.due_policy,
         )
     }
+
+    /// The time of day to show, or None when occurrences become available at
+    /// the start of their day. Midnight and an absent time mean the same.
+    pub fn shown_local_time(&self) -> Option<NaiveTime> {
+        self.available_local_time
+            .filter(|time| *time != NaiveTime::MIN)
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -219,6 +219,15 @@ terminal task, and outcome conflict resolutions (whose reference may be empty),
 do not use the reference. Terminal-versus-terminal races remain outcome
 conflicts without a duplicate status conflict.
 
+#### Recurrence template times
+
+A complete schedule, as in `create_recurrence_series` and generated records, may
+hold an empty `available_local_time`. An `update_recurrence_template` field pair
+may not: validators reject an empty value there. Edits that remove the time write
+`00:00:00`, which gives occurrences the same availability, and interfaces show
+midnight as the start of the day. Before validating pending work, a client
+rewrites an empty value in an edit that has not been sent, frozen or captured.
+
 #### Device label records
 
 `publish_device_label` is encrypted display metadata in the ordinary tail, not

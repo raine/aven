@@ -381,7 +381,7 @@ impl AuthoringState {
                 "",
                 &repeat_rule,
                 &series
-                    .available_local_time
+                    .shown_local_time()
                     .map(|value| value.format("%H:%M").to_string())
                     .unwrap_or_default(),
                 match series.due_policy {
@@ -394,7 +394,7 @@ impl AuthoringState {
             template_schedule: Some(template_schedule),
             repeat_rule,
             repeat_at: series
-                .available_local_time
+                .shown_local_time()
                 .map(|value| value.format("%H:%M").to_string())
                 .unwrap_or_default(),
             repeat_due: match series.due_policy {

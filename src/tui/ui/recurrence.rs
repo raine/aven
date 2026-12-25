@@ -307,7 +307,7 @@ fn recurrence_preview_lines(
 
     let available = item
         .series
-        .available_local_time
+        .shown_local_time()
         .map(|time| time.format("%H:%M").to_string())
         .unwrap_or_else(|| "start of day".to_string());
     let due = match item.series.due_policy {
@@ -424,7 +424,7 @@ fn recurrence_detail_lines(theme: &Theme, detail: &RecurrenceSeriesDetail) -> Ve
     let starts = detail.series.start_on.format("%b %-d").to_string();
     let available = detail
         .series
-        .available_local_time
+        .shown_local_time()
         .map(|time| time.format("%H:%M").to_string())
         .unwrap_or_else(|| "start of day".to_string());
     let due = match detail.series.due_policy {

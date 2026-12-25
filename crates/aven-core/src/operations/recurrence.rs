@@ -578,6 +578,13 @@ fn format_local_time(value: Option<NaiveTime>) -> String {
         .unwrap_or_default()
 }
 
+/// The available time as a template edit records it. An edit names an absent
+/// time as midnight, the start of the slot's day, because sync accepts an empty
+/// time only within a complete schedule.
+pub(crate) fn template_local_time(value: Option<NaiveTime>) -> String {
+    format_local_time(Some(value.unwrap_or(NaiveTime::MIN)))
+}
+
 fn format_utc(value: DateTime<Utc>) -> String {
     value.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }

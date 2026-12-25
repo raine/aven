@@ -1292,3 +1292,44 @@ async fn recurrence_palette_disables_invalid_lifecycle_action_with_reason() {
         Some("series is already paused")
     );
 }
+
+#[tokio::test]
+async fn a_time_cleared_in_the_template_editor_syncs() {
+    use aven_core::test_support::encrypted_sync::EncryptedSyncServer;
+
+    let mut app = test_app().await;
+    let mut schedule = recurrence_test_schedule();
+    schedule.available_local_time = chrono::NaiveTime::from_hms_opt(9, 0, 0);
+    let mut draft = recurrence_test_draft("Clear time");
+    draft.project = "app".to_string();
+    draft.schedule = schedule;
+    app.store
+        .create_recurrence_series(draft, None)
+        .await
+        .unwrap();
+    app.list
+        .select_task(app.store.show_view(TaskQuery::Recurring).await.unwrap());
+    let series = app.store.recurrence_series[0].series.id.clone();
+
+    let edit = async |app: &mut App| {
+        app.handle_normal_key(KeyCode::Char('e')).await.unwrap();
+        app.handle_normal_key(KeyCode::Char('t')).await.unwrap();
+        let Some(OverlayState::AddTask(state)) = app.overlay.as_mut() else {
+            panic!("template edit did not open the recurrence composer");
+        };
+        std::mem::replace(&mut state.repeat_at, LineEdit::blank()).text
+    };
+    assert_eq!(edit(&mut app).await, "09:00");
+    app.handle_overlay_key(ctrl_s()).await.unwrap();
+    assert!(app.overlay.is_none());
+
+    let server = EncryptedSyncServer::new().await;
+    server.sync(&app.store.database()).await.unwrap();
+
+    app.store
+        .load_recurrence_series_detail(&series)
+        .await
+        .unwrap();
+    assert!(render_app_text(&mut app, 120, 30).contains("start of day"));
+    assert_eq!(edit(&mut app).await, "");
+}
