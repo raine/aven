@@ -469,9 +469,10 @@ impl TextLayout {
     }
 }
 
+/// Where the character before `offset` starts, as a reader sees characters.
 fn prev_char(text: &str, offset: usize) -> usize {
     text[..offset]
-        .char_indices()
+        .grapheme_indices(true)
         .next_back()
         .map_or(0, |(ix, _)| ix)
 }
@@ -2743,5 +2744,15 @@ mod code_wrap_tests {
         // Past the end of the first row, a click stays on that row.
         let past = point(px(500.), px(1.));
         assert_eq!(layout.offset_at(past, &text), 19);
+    }
+
+    #[test]
+    fn a_click_past_a_wrapped_row_never_splits_a_character() {
+        // The accent is a character of its own that belongs to the "e".
+        let text = format!("{}e\u{301}{}", "x".repeat(18), "y".repeat(40));
+        let (layout, _) = lay_out(&text, CELL * 20.);
+        assert_eq!(layout.rows().next().unwrap().1.end, 21);
+        let past = point(px(500.), px(1.));
+        assert_eq!(layout.offset_at(past, &text), 18);
     }
 }
