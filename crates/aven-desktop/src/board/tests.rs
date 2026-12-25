@@ -344,6 +344,14 @@ impl BoardWindow {
         self.cx.run_until_parked();
     }
 
+    /// Fails unless all of a card is inside its column's viewport.
+    fn assert_in_view(&mut self, column: usize, card: usize) {
+        let bounds = self.card(column, card).expect("a card on screen");
+        let view = self.view(column);
+        assert!(bounds.top() >= view.top() - gpui::px(0.01), "card {card}");
+        assert!(bounds.bottom() <= view.bottom(), "card {card}");
+    }
+
     fn selected(&mut self) -> TaskId {
         self.window
             .update(&mut self.cx, |root, _, _| root.session.selected.clone())
@@ -692,5 +700,22 @@ fn any_mix_of_scrolling_and_refreshing_shows_the_right_cards(cx: &mut TestAppCon
             }
         }
         window.check(&snapshot);
+    }
+}
+
+#[gpui::test]
+fn extending_marks_with_the_keyboard_keeps_the_selected_card_in_view(cx: &mut TestAppContext) {
+    let snapshot = snapshot(60);
+    let mut window = BoardWindow::open(snapshot.clone(), WIDE, cx);
+    let order: Vec<usize> = snapshot.ordered().collect();
+    for (keys, steps) in [
+        ("shift-j", (1..90).collect::<Vec<usize>>()),
+        ("shift-k", (0..89).rev().collect()),
+    ] {
+        for step in steps {
+            window.cx.simulate_keystrokes(keys);
+            assert_eq!(window.selected(), snapshot.tasks[order[step]].id);
+            window.assert_in_view(step / 60, step % 60);
+        }
     }
 }

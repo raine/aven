@@ -369,6 +369,7 @@ impl Root {
         self.session.marks.insert(current);
         self.session.marks.insert(next.clone());
         self.select(next, window, cx);
+        self.reveal_card();
         cx.notify();
     }
 
