@@ -14,8 +14,8 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle,
     Focusable, FontFeatures, FontWeight, KeyContext, ListAlignment, ListOffset, ListState,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, Stateful,
-    Subscription, Window, WindowBounds, div, ease_in_out, linear_color_stop, linear_gradient, list,
-    point, prelude::*, relative, svg,
+    Subscription, Task, Window, WindowBounds, canvas, div, ease_in_out, linear_color_stop,
+    linear_gradient, list, point, prelude::*, relative, svg,
 };
 
 use crate::actions::*;
@@ -90,6 +90,10 @@ const GLIDE_REACH: f32 = 70.;
 /// How long a row takes to reach its new place, and a group to fade.
 const MOVE_DURATION: Duration = Duration::from_millis(200);
 const LEAVE_DURATION: Duration = Duration::from_millis(640);
+/// How long the scrollbar thumb stays after the list last scrolled, and then
+/// takes to fade.
+const THUMB_HOLD: Duration = Duration::from_millis(800);
+const THUMB_FADE: Duration = Duration::from_millis(250);
 
 /// How many of the views the sidebar shows before More views.
 const PRIMARY_VIEWS: usize = 9;
@@ -448,6 +452,9 @@ pub struct Root {
     pub(crate) anchors: Anchors,
     last_offset: Pixels,
     last_scroll: Option<Instant>,
+    /// Wakes the list when its scrollbar thumb starts to fade. It runs while the
+    /// thumb is held opaque.
+    thumb_hold: Option<Task<()>>,
     thumb_drag: Option<(Pixels, Pixels)>,
     subscriptions: Vec<Subscription>,
     /// Takes every key while the launcher shortcut is being recorded.
@@ -582,6 +589,7 @@ impl Root {
             anchors: Rc::default(),
             last_offset: px(0.),
             last_scroll: None,
+            thumb_hold: None,
             thumb_drag: None,
             subscriptions,
             recorder: None,
@@ -2775,7 +2783,7 @@ impl Root {
         let offset = -self.list.scroll_px_offset_for_scrollbar().y;
         let max = self.list.max_offset_for_scrollbar().y;
         let viewport = self.list.viewport_bounds();
-        let opacity = self.thumb_opacity(window);
+        let opacity = self.step_thumb(window, cx);
         let track = viewport.size.height - px(8.);
         let thumb = (max > px(0.) && opacity > 0.).then(|| {
             let total = max + viewport.size.height;
@@ -2872,6 +2880,26 @@ impl Root {
                 self.list.clone(),
                 list(self.list.clone(), cx.processor(Self::render_entry)).size_full(),
             ))
+            .when(opacity > 0., |el| {
+                // Laying the list out can move it from where the thumb was placed.
+                let list = self.list.clone();
+                el.child(
+                    canvas(
+                        move |_, window, _| {
+                            let placed = (
+                                -list.scroll_px_offset_for_scrollbar().y,
+                                list.max_offset_for_scrollbar().y,
+                                list.viewport_bounds(),
+                            );
+                            if placed != (offset, max, viewport) {
+                                window.request_animation_frame();
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute(),
+                )
+            })
             .when_some(thumb, |el, (top, height)| {
                 el.child(
                     div()
@@ -2890,28 +2918,54 @@ impl Root {
                                 cx.stop_propagation();
                                 this.thumb_drag = Some((event.position.y, offset));
                                 this.list.scrollbar_drag_started();
+                                // The window follows the pointer from the next draw on.
+                                cx.notify();
                             }),
                         ),
                 )
             })
     }
 
-    fn thumb_opacity(&mut self, window: &Window) -> f32 {
-        let offset = -self.list.scroll_px_offset_for_scrollbar().y;
-        if offset != self.last_offset || self.thumb_drag.is_some() {
-            self.last_offset = offset;
-            self.last_scroll = Some(Instant::now());
+    /// Shows the scrollbar thumb, opaque for `THUMB_HOLD` from now.
+    fn show_thumb(&mut self, cx: &mut Context<Self>) {
+        self.last_scroll = Some(cx.background_executor().now());
+        self.thumb_hold = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(THUMB_HOLD).await;
+            this.update(cx, |this, cx| {
+                this.thumb_hold = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn thumb_opacity(&self, now: Instant) -> f32 {
+        if self.thumb_drag.is_some() {
+            return 1.;
         }
         let Some(at) = self.last_scroll else {
             return 0.;
         };
-        let elapsed = at.elapsed().as_secs_f32();
-        if elapsed > 1.05 {
-            self.last_scroll = None;
-            return 0.;
+        let fading = now.saturating_duration_since(at).saturating_sub(THUMB_HOLD);
+        (1. - fading.div_duration_f32(THUMB_FADE)).max(0.)
+    }
+
+    /// Shows the scrollbar thumb when the list has scrolled, and asks for
+    /// frames only while it fades. Returns its opacity.
+    fn step_thumb(&mut self, window: &Window, cx: &mut Context<Self>) -> f32 {
+        let offset = -self.list.scroll_px_offset_for_scrollbar().y;
+        if offset != self.last_offset {
+            self.last_offset = offset;
+            self.show_thumb(cx);
         }
-        window.request_animation_frame();
-        (1. - (elapsed - 0.8).max(0.) / 0.25).clamp(0., 1.)
+        let opacity = self.thumb_opacity(cx.background_executor().now());
+        if opacity == 0. {
+            self.last_scroll = None;
+            self.thumb_hold = None;
+        } else if self.thumb_drag.is_none() && (self.thumb_hold.is_none() || opacity < 1.) {
+            window.request_animation_frame();
+        }
+        opacity
     }
 
     fn split_handle(&self, split: Split, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -3398,6 +3452,7 @@ impl Root {
                     cx.listener(|this, _: &MouseUpEvent, _, cx| {
                         this.thumb_drag = None;
                         this.list.scrollbar_drag_ended();
+                        this.show_thumb(cx);
                         cx.notify();
                     }),
                 )
@@ -3519,6 +3574,199 @@ fn sync_pulse(changes: usize, run: usize, t: &Theme) -> impl IntoElement + use<>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    use aven_core::choices::TaskPriority;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
+    use tokio::sync::mpsc;
+
+    use crate::adapter::{Byline, Group, Snapshot};
+
+    /// The text size is shared by the whole process, so tests that measure with
+    /// it take turns.
+    fn text_size() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn task(ix: usize) -> TaskRow {
+        TaskRow {
+            id: TaskId::new(),
+            reference: format!("APP-{ix}"),
+            project: "APP".to_string(),
+            project_key: "app".to_string(),
+            title: format!("Task {ix}"),
+            status: TaskStatus::Todo,
+            priority: TaskPriority::None,
+            reason: None,
+            blocked: false,
+            recurring: false,
+            series: None,
+            progress: None,
+            labels: Vec::new(),
+            due: String::new(),
+            available: String::new(),
+            date_tone: DateTone::Plain,
+            deleted: false,
+            is_epic: false,
+            epic: None,
+            created: None,
+            updated: None,
+            byline: Byline {
+                created_ago: String::new(),
+                created_on: String::new(),
+                source: None,
+                updated_ago: None,
+            },
+            activity: Vec::new(),
+        }
+    }
+
+    /// A window listing `count` tasks, with nothing behind it.
+    fn window(cx: &mut TestAppContext, count: usize) -> (Entity<Root>, &mut VisualTestContext) {
+        cx.update(|cx| cx.set_global(Theme::dark()));
+        let snapshot = Snapshot {
+            tasks: (0..count).map(task).collect(),
+            groups: vec![Group {
+                name: String::new(),
+                hint: String::new(),
+                rows: (0..count).collect(),
+                lane: None,
+            }],
+            ..Snapshot::default()
+        };
+        let (requests, received) = mpsc::unbounded_channel();
+        let (sender, replies) = mpsc::unbounded_channel();
+        std::mem::forget((received, sender));
+        let session = Session::new(snapshot, requests);
+        let window = cx.open_window(size(px(1400.), px(600.)), |window, cx| {
+            Root::new(
+                session,
+                replies,
+                Prefs::default(),
+                PathBuf::from("/nonexistent/aven/desktop-prefs.json"),
+                window,
+                cx,
+            )
+        });
+        let root = window.root(cx).unwrap();
+        let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+        cx.run_until_parked();
+        run(cx, Duration::from_secs(2));
+        (root, cx)
+    }
+
+    const FRAME: Duration = Duration::from_micros(8_333);
+
+    /// Lets time pass on a 120 Hz display.
+    fn run(cx: &mut VisualTestContext, time: Duration) {
+        for _ in 0..time.div_duration_f32(FRAME).round() as usize {
+            cx.executor().advance_clock(FRAME);
+            cx.run_until_parked();
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    }
+
+    fn count_draws(root: &Entity<Root>, cx: &mut VisualTestContext) -> Rc<Cell<usize>> {
+        let draws = Rc::new(Cell::new(0));
+        let seen = draws.clone();
+        cx.update(|_, cx| {
+            cx.observe(root, move |_, _| seen.set(seen.get() + 1))
+                .detach();
+        });
+        draws
+    }
+
+    fn scroll(root: &Entity<Root>, cx: &mut VisualTestContext) {
+        root.update(cx, |root, cx| {
+            root.list.scroll_by(px(40.));
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn opacity(root: &Entity<Root>, cx: &mut VisualTestContext) -> f32 {
+        root.update(cx, |root, cx| {
+            root.thumb_opacity(cx.background_executor().now())
+        })
+    }
+
+    #[gpui::test]
+    fn the_scrollbar_thumb_draws_only_while_it_fades(cx: &mut TestAppContext) {
+        let _turn = text_size();
+        let (root, cx) = window(cx, 100);
+        scroll(&root, cx);
+        let draws = count_draws(&root, cx);
+        run(cx, Duration::from_millis(780));
+        assert_eq!((draws.get(), opacity(&root, cx)), (0, 1.));
+        run(cx, Duration::from_millis(145));
+        let half = opacity(&root, cx);
+        assert!((0.4..0.6).contains(&half), "{half}");
+        run(cx, Duration::from_secs(1));
+        assert_eq!(opacity(&root, cx), 0.);
+        assert!((25..=35).contains(&draws.get()), "{} draws", draws.get());
+    }
+
+    #[gpui::test]
+    fn scrolling_again_holds_the_thumb_from_then_on(cx: &mut TestAppContext) {
+        let _turn = text_size();
+        let (root, cx) = window(cx, 100);
+        // During the hold, then during the fade.
+        for pause in [600, 925] {
+            scroll(&root, cx);
+            run(cx, Duration::from_millis(pause));
+            scroll(&root, cx);
+            assert_eq!(opacity(&root, cx), 1.);
+            run(cx, Duration::from_millis(20));
+            let draws = count_draws(&root, cx);
+            run(cx, Duration::from_millis(750));
+            assert_eq!((draws.get(), opacity(&root, cx)), (0, 1.), "after {pause}");
+            run(cx, Duration::from_millis(400));
+            assert_eq!(opacity(&root, cx), 0.);
+        }
+    }
+
+    #[gpui::test]
+    fn a_dragged_thumb_follows_the_pointer_and_holds_after_it_is_let_go(cx: &mut TestAppContext) {
+        let _turn = text_size();
+        let (root, cx) = window(cx, 100);
+        scroll(&root, cx);
+        let grab = root.update(cx, |root, _| {
+            let list = root.list.viewport_bounds();
+            point(list.right() - px(5.), list.top() + px(20.))
+        });
+        cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            grab + point(px(0.), px(50.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        root.update(cx, |root, _| {
+            assert!(root.thumb_drag.is_some());
+            assert!(-root.list.scroll_px_offset_for_scrollbar().y > px(100.));
+        });
+        run(cx, Duration::from_secs(2));
+        assert_eq!(opacity(&root, cx), 1.);
+        cx.simulate_mouse_up(grab, MouseButton::Left, Modifiers::none());
+        run(cx, Duration::from_millis(780));
+        assert_eq!(opacity(&root, cx), 1.);
+        run(cx, Duration::from_millis(400));
+        assert_eq!(opacity(&root, cx), 0.);
+    }
+
+    /// The thumb is placed by the last layout, so a new one places it again.
+    #[gpui::test]
+    fn the_thumb_follows_a_layout_that_moves_the_list(cx: &mut TestAppContext) {
+        let _turn = text_size();
+        let (root, cx) = window(cx, 100);
+        scroll(&root, cx);
+        run(cx, Duration::from_millis(100));
+        let draws = count_draws(&root, cx);
+        cx.simulate_resize(size(px(1400.), px(400.)));
+        run(cx, Duration::from_millis(100));
+        assert_eq!(draws.get(), 1);
+    }
 
     fn section(name: &str) -> Item {
         Item::Section {
@@ -3539,6 +3787,7 @@ mod tests {
 
     #[test]
     fn a_move_glides_the_rows_it_shifts_and_fades_the_groups_it_changes() {
+        let _turn = text_size();
         let (first, second) = (TaskId::new(), TaskId::new());
         let old = [section("Focus"), row(&first), row(&second)];
         let new = [section("Focus"), row(&second), section("Done"), row(&first)];
@@ -3564,6 +3813,7 @@ mod tests {
 
     #[test]
     fn a_move_past_a_screen_lands_at_once() {
+        let _turn = text_size();
         let (first, second) = (TaskId::new(), TaskId::new());
         let old = [row(&first), row(&second)];
         let new = [row(&second), row(&first)];
@@ -3573,6 +3823,7 @@ mod tests {
 
     #[test]
     fn keyboard_reveal_keeps_headers_and_row_edges_visible() {
+        let _turn = text_size();
         let id = TaskId::new();
         let items = [
             Item::Pad(4.),
@@ -3608,6 +3859,7 @@ mod tests {
 
     #[test]
     fn keyboard_reveal_preserves_top_padding_without_sections() {
+        let _turn = text_size();
         let id = TaskId::new();
         let items = [Item::Pad(4.), row(&id), row(&id), Item::Pad(40.)];
         assert_eq!(selection_scroll_offset(&items, 1, 4., 50.), 0.);
@@ -3620,6 +3872,7 @@ mod tests {
 
     #[test]
     fn rows_scale_to_whole_pixels_at_every_text_size() {
+        let _turn = text_size();
         let id = TaskId::new();
         let items: Vec<Item> = (0..200).map(|_| row(&id)).collect();
         for (zoom, compact, expected) in [
@@ -3645,6 +3898,7 @@ mod tests {
 
     #[test]
     fn a_scroll_position_lands_in_the_entry_that_holds_it() {
+        let _turn = text_size();
         let id = TaskId::new();
         let items = [Item::Pad(4.), section("Focus"), row(&id)];
         let at = list_offset_at(&items, 40.);
