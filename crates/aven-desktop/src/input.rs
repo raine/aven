@@ -7,21 +7,23 @@
 //! scrolling, a blinking caret and a read-only selectable mode.
 
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontFeatures, FontWeight,
-    GlobalElementId, Hsla, KeyBinding, LayoutId, LineLayout, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, PathBuilder, Pixels, Point, ScrollEvent, SharedString,
-    Size, Style, TextRun, TextStyle, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions,
-    div, fill, point, prelude::*, px, quad, relative, size, transparent_black,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontFeatures, FontId,
+    FontStyle, FontWeight, GlobalElementId, Hsla, KeyBinding, LayoutId, LineLayout, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, PathBuilder, Pixels, Point,
+    ScrollEvent, SharedString, Size, Style, TextRun, TextStyle, UTF16Selection, UnderlineStyle,
+    Window, WindowTextSystem, WrappedLine, actions, div, fill, point, prelude::*, px, quad,
+    relative, size, transparent_black,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::images::{PastedImage, clipboard_image};
 use crate::markdown::{Align, Block, BlockKind, ListLine, Quote, Rendered, Span};
-use crate::theme::theme;
+use crate::theme::{Theme, theme};
 
 actions!(
     text_input,
@@ -280,7 +282,7 @@ struct Para {
     line_height: Pixels,
     start: usize,
     end: usize,
-    line: std::rc::Rc<WrappedLine>,
+    line: Rc<WrappedLine>,
     /// Whether the line's glyphs are in text order.
     in_order: bool,
     rows: Vec<Row>,
@@ -549,6 +551,78 @@ fn is_word(segment: &str) -> bool {
     segment.chars().any(char::is_alphanumeric)
 }
 
+/// What an editor holds that its layout depends on. Laying out reads nothing
+/// else of the editor's, so a layout stands while this and its `Look` do.
+#[derive(Clone, PartialEq)]
+struct Contents {
+    mode: Mode,
+    content: String,
+    placeholder: SharedString,
+    placeholder_tints: Vec<Tint>,
+    marked: Option<Range<usize>>,
+    spans: Vec<Span>,
+    tight: Vec<usize>,
+    quotes: Vec<Quote>,
+    lists: Vec<ListLine>,
+    blocks: Vec<Block>,
+    tints: Vec<Tint>,
+    paragraph_gap: Option<Pixels>,
+}
+
+/// What a layout depends on from around the editor.
+#[derive(Clone, PartialEq)]
+struct Look {
+    style: TextStyle,
+    /// What the fonts in use resolve to, which changes when fonts load.
+    fonts: [FontId; 8],
+    rem_size: Pixels,
+    line_height: Pixels,
+    wrap_width: Option<Pixels>,
+    theme: Theme,
+}
+
+impl Look {
+    fn new(line_height: Pixels, wrap_width: Option<Pixels>, window: &Window, cx: &App) -> Self {
+        let style = window.text_style();
+        let fonts = std::array::from_fn(|ix| {
+            let font = font(&style, ix & 1 != 0, ix & 2 != 0, ix & 4 != 0);
+            window.text_system().resolve_font(&font)
+        });
+        Self {
+            style,
+            fonts,
+            rem_size: window.rem_size(),
+            line_height,
+            wrap_width,
+            theme: theme(cx),
+        }
+    }
+}
+
+fn font(style: &TextStyle, bold: bool, italic: bool, code: bool) -> Font {
+    let mut font = style.font();
+    if bold {
+        font.weight = FontWeight::SEMIBOLD;
+    }
+    if italic {
+        font.style = FontStyle::Italic;
+    }
+    if code {
+        font.family = crate::kit::MONO.into();
+        font.features = FontFeatures::disable_ligatures();
+    }
+    font
+}
+
+/// The layouts of one text, the latest used last.
+struct LaidOut {
+    contents: Contents,
+    layouts: Vec<(Look, Rc<TextLayout>)>,
+}
+
+/// How many layouts of a text to keep. A frame measures it at a few widths.
+const KEPT_LAYOUTS: usize = 4;
+
 pub struct Editor {
     pub focus: FocusHandle,
     mode: Mode,
@@ -573,7 +647,8 @@ pub struct Editor {
     tints: Vec<Tint>,
     tinted: String,
     paragraph_gap: Option<Pixels>,
-    layout: Option<TextLayout>,
+    layout: Option<Rc<TextLayout>>,
+    laid_out: Option<LaidOut>,
     bounds: Option<Bounds<Pixels>>,
     scroll: Point<Pixels>,
     autoscroll: bool,
@@ -645,6 +720,7 @@ impl Editor {
             tinted: String::new(),
             paragraph_gap: None,
             layout: None,
+            laid_out: None,
             bounds: None,
             scroll: point(px(0.), px(0.)),
             autoscroll: false,
@@ -1453,6 +1529,82 @@ impl Editor {
         cx.notify();
     }
 
+    /// Lays the text out, or finds the layout from last time if nothing it
+    /// depends on has changed.
+    fn lay_out(&mut self, look: Look, text_system: &WindowTextSystem) -> Rc<TextLayout> {
+        let kept = self.laid_out.take();
+        let mut laid_out = kept
+            .filter(|laid_out| laid_out.contents.are_of(self))
+            .unwrap_or_else(|| LaidOut {
+                contents: Contents::of(self),
+                layouts: Vec::new(),
+            });
+        let LaidOut { contents, layouts } = &mut laid_out;
+        let latest = match layouts.iter().position(|(kept, _)| *kept == look) {
+            Some(ix) => layouts.remove(ix),
+            None => {
+                if layouts.len() == KEPT_LAYOUTS {
+                    layouts.remove(0);
+                }
+                let layout = contents.shape(&look, text_system);
+                (look, Rc::new(layout))
+            }
+        };
+        let layout = latest.1.clone();
+        layouts.push(latest);
+        self.laid_out = Some(laid_out);
+        layout
+    }
+}
+
+impl Contents {
+    fn of(editor: &Editor) -> Self {
+        Self {
+            mode: editor.mode,
+            content: editor.content.clone(),
+            placeholder: editor.placeholder.clone(),
+            placeholder_tints: editor.placeholder_tints.clone(),
+            marked: editor.marked.clone(),
+            spans: editor.spans.clone(),
+            tight: editor.tight.clone(),
+            quotes: editor.quotes.clone(),
+            lists: editor.lists.clone(),
+            blocks: editor.blocks.clone(),
+            tints: editor.tints().to_vec(),
+            paragraph_gap: editor.paragraph_gap,
+        }
+    }
+
+    /// Whether `editor` still holds just this.
+    fn are_of(&self, editor: &Editor) -> bool {
+        let Self {
+            mode,
+            content,
+            placeholder,
+            placeholder_tints,
+            marked,
+            spans,
+            tight,
+            quotes,
+            lists,
+            blocks,
+            tints,
+            paragraph_gap,
+        } = self;
+        *mode == editor.mode
+            && *content == editor.content
+            && *placeholder == editor.placeholder
+            && *placeholder_tints == editor.placeholder_tints
+            && *marked == editor.marked
+            && *spans == editor.spans
+            && *tight == editor.tight
+            && *quotes == editor.quotes
+            && *lists == editor.lists
+            && *blocks == editor.blocks
+            && *tints == editor.tints()
+            && *paragraph_gap == editor.paragraph_gap
+    }
+
     /// Runs for one line of the placeholder, `range` of it.
     fn placeholder_runs(
         &self,
@@ -1490,7 +1642,8 @@ impl Editor {
             .collect()
     }
 
-    fn runs(&self, range: Range<usize>, style: &TextStyle, color: Hsla, cx: &App) -> Vec<TextRun> {
+    fn runs(&self, range: Range<usize>, look: &Look, color: Hsla) -> Vec<TextRun> {
+        let Look { style, theme, .. } = look;
         let mut cuts = vec![range.start, range.end];
         let inside = |offset: usize| offset > range.start && offset < range.end;
         let from = self
@@ -1499,14 +1652,13 @@ impl Editor {
         let near = &self.spans[from..];
         let near = &near[..near.partition_point(|span| span.range.start < range.end)];
         let spans = near.iter().map(|span| &span.range);
-        let tints = self.tints();
+        let tints = &self.tints;
         let tinted = tints.iter().map(|tint| &tint.range);
         for span in self.marked.iter().chain(spans).chain(tinted) {
             cuts.extend([span.start, span.end].into_iter().filter(|o| inside(*o)));
         }
         cuts.sort_unstable();
         cuts.dedup();
-        let theme = theme(cx);
         let mut near = near.iter().peekable();
         cuts.windows(2)
             .map(|pair| {
@@ -1516,17 +1668,7 @@ impl Editor {
                 let span = near.peek().filter(|span| contains(&span.range));
                 let marks = span.map(|span| span.style.clone()).unwrap_or_default();
                 let painted = tints.iter().find(|tint| contains(&tint.range));
-                let mut font = style.font();
-                if marks.bold {
-                    font.weight = FontWeight::SEMIBOLD;
-                }
-                if marks.italic {
-                    font.style = gpui::FontStyle::Italic;
-                }
-                if marks.code {
-                    font.family = crate::kit::MONO.into();
-                    font.features = FontFeatures::disable_ligatures();
-                }
+                let font = font(style, marks.bold, marks.italic, marks.code);
                 let link = marks.link.is_some();
                 let tint = if marks.check.is_some() || marks.bullet.is_some() {
                     transparent_black()
@@ -1559,35 +1701,30 @@ impl Editor {
             .collect()
     }
 
-    fn shape(
-        &self,
-        style: &TextStyle,
-        line_height: Pixels,
-        wrap_width: Option<Pixels>,
-        window: &mut Window,
-        cx: &App,
-    ) -> TextLayout {
+    fn shape(&self, look: &Look, text_system: &WindowTextSystem) -> TextLayout {
+        let Look {
+            style,
+            line_height,
+            wrap_width,
+            theme,
+            ..
+        } = look;
+        let line_height = *line_height;
         let is_placeholder = self.content.is_empty();
-        let theme = theme(cx);
         let (text, color): (&str, Hsla) = if is_placeholder {
             (self.placeholder.as_ref(), theme.faint)
         } else {
             (self.content.as_str(), style.color)
         };
-        let font_size = style.font_size.to_pixels(window.rem_size());
-        let wrap_width = if self.mode == Mode::Single {
-            None
-        } else {
-            wrap_width
-        };
+        let font_size = style.font_size.to_pixels(look.rem_size);
+        let wrap_width = wrap_width.filter(|_| self.mode != Mode::Single);
         let full = wrap_width.unwrap_or(px(0.));
-        let measure = |range: Range<usize>, size: Pixels, window: &mut Window| {
-            window
-                .text_system()
+        let measure = |range: Range<usize>, size: Pixels| {
+            text_system
                 .shape_text(
                     text[range.clone()].to_string().into(),
                     size,
-                    &self.runs(range, style, color, cx),
+                    &self.runs(range, look, color),
                     None,
                     None,
                 )
@@ -1605,7 +1742,7 @@ impl Editor {
         let mut columns: Vec<Pixels> = Vec::new();
         for item in &self.lists {
             columns.resize(columns.len().max(item.depth + 1), font_size * 1.5);
-            let marker = measure(item.marker.clone(), font_size, window);
+            let marker = measure(item.marker.clone(), font_size);
             columns[item.depth] = columns[item.depth].max(marker);
         }
         let sources: Vec<&str> = text.split('\n').collect();
@@ -1703,7 +1840,7 @@ impl Editor {
                     let wrap = wrap_width.map(|width| (width - left - CODE_PAD.x).max(px(0.)));
                     if indent > 0 && indent < line.len() {
                         let lead = body.start..body.start + indent;
-                        let lead_width = measure(lead.clone(), size, window);
+                        let lead_width = measure(lead.clone(), size);
                         laid.push((lead, left, true, None));
                         laid.push((
                             body.start + indent..body.end,
@@ -1727,7 +1864,7 @@ impl Editor {
                         let lines = block.map_or(ix..ix + 1, |block| block.lines.clone());
                         for line in lines {
                             for (column, cell) in cells(line).into_iter().enumerate() {
-                                let natural = measure(cell, size, window);
+                                let natural = measure(cell, size);
                                 match table.get_mut(column) {
                                     Some(width) => *width = (*width).max(natural),
                                     None => table.push(natural),
@@ -1764,7 +1901,7 @@ impl Editor {
                             && let Some(item) = item
                             && text[range.clone()].starts_with(|c: char| c.is_ascii_digit())
                         {
-                            let room = columns[item.depth] - measure(range.clone(), size, window);
+                            let room = columns[item.depth] - measure(range.clone(), size);
                             left += room.max(px(0.));
                         }
                         laid.push((range, left, marker, wrap));
@@ -1778,16 +1915,15 @@ impl Editor {
             };
             let source_top = top;
             let mut bottom = top + row_pad * 2. + height;
-            let shape_part = |range: Range<usize>, wrap: Option<Pixels>, window: &mut Window| {
+            let shape_part = |range: Range<usize>, wrap: Option<Pixels>| {
                 let runs = if is_placeholder {
-                    let mut runs = self.runs(0..0, style, color, cx);
+                    let mut runs = self.runs(0..0, look, color);
                     runs.extend(self.placeholder_runs(range.clone(), style, color));
                     runs
                 } else {
-                    self.runs(range.clone(), style, ink, cx)
+                    self.runs(range.clone(), look, ink)
                 };
-                window
-                    .text_system()
+                text_system
                     .shape_text(text[range].to_string().into(), size, &runs, wrap, None)
                     .ok()
                     .and_then(|mut lines| {
@@ -1801,12 +1937,10 @@ impl Editor {
             for (column, (range, left, marker, wrap)) in laid.into_iter().enumerate() {
                 let code = matches!(kind, Some(BlockKind::Code)) && !marker;
                 let pieces = if code {
-                    shape_code_line(range, left, wrap, |range, wrap| {
-                        shape_part(range, wrap, window)
-                    })
+                    shape_code_line(range, left, wrap, &shape_part)
                 } else {
                     let start = range.start;
-                    shape_part(range, wrap, window)
+                    shape_part(range, wrap)
                         .map(|line| (start, left, line))
                         .into_iter()
                         .collect()
@@ -1920,7 +2054,9 @@ impl Editor {
             is_placeholder,
         }
     }
+}
 
+impl Editor {
     fn caret_bounds(&self, offset: usize) -> Option<(Point<Pixels>, Pixels)> {
         let layout = self.layout.as_ref()?;
         Some((layout.position(offset), layout.line_height))
@@ -2196,7 +2332,7 @@ struct Prepaint {
     checks: Vec<(Bounds<Pixels>, bool)>,
     selections: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
-    paints: Vec<(std::rc::Rc<WrappedLine>, Point<Pixels>, Pixels)>,
+    paints: Vec<(Rc<WrappedLine>, Point<Pixels>, Pixels)>,
 }
 
 impl IntoElement for EditorElement {
@@ -2224,12 +2360,12 @@ impl Element for EditorElement {
         _: Option<&GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        let text_style = window.text_style();
-        let line_height = window.line_height();
+        // Measuring happens outside the styles around the editor.
+        let look = Look::new(window.line_height(), None, window, cx);
         let editor = self.editor.clone();
         let layout_id =
             window.request_measured_layout(style, move |known, available, window, cx| {
@@ -2237,17 +2373,19 @@ impl Element for EditorElement {
                     gpui::AvailableSpace::Definite(width) => Some(width),
                     _ => None,
                 });
-                let editor = editor.read(cx);
-                let mut height = if editor.mode == Mode::Single {
-                    line_height
-                } else {
-                    editor
-                        .shape(&text_style, line_height, width, window, cx)
-                        .height
-                };
-                if let Some(max) = editor.max_height {
-                    height = height.min(max);
-                }
+                let text_system = window.text_system().clone();
+                let height = editor.update(cx, |editor, _| {
+                    let height = if editor.mode == Mode::Single {
+                        look.line_height
+                    } else {
+                        let look = Look {
+                            wrap_width: width,
+                            ..look.clone()
+                        };
+                        editor.lay_out(look, &text_system).height
+                    };
+                    editor.max_height.map_or(height, |max| height.min(max))
+                });
                 size(width.unwrap_or(px(0.)), height)
             });
         (layout_id, ())
@@ -2264,12 +2402,10 @@ impl Element for EditorElement {
     ) -> Self::PrepaintState {
         let style = window.text_style();
         let line_height = window.line_height();
-        let layout =
-            self.editor
-                .read(cx)
-                .shape(&style, line_height, Some(bounds.size.width), window, cx);
+        let look = Look::new(line_height, Some(bounds.size.width), window, cx);
+        let text_system = window.text_system().clone();
         self.editor.update(cx, |editor, _| {
-            editor.layout = Some(layout);
+            editor.layout = Some(editor.lay_out(look, &text_system));
             editor.bounds = Some(bounds);
             editor.scroll_caret_into_view(bounds.size);
         });
@@ -2528,6 +2664,10 @@ impl Element for EditorElement {
         let read_only = editor.read_only;
         let dragging = editor.drag.is_some();
         if !read_only {
+            // GPUI keeps a line's shape only while every frame asks for it. A
+            // text being edited relies on that to shape just the changed line,
+            // so it's laid out anew each frame.
+            self.editor.update(cx, |editor, _| editor.laid_out = None);
             window.handle_input(
                 &focus,
                 ElementInputHandler::new(bounds, self.editor.clone()),
@@ -2915,5 +3055,380 @@ mod code_wrap_tests {
                 .map(|row| row.start);
             assert!(found.eq(reached), "{offset}");
         }
+    }
+}
+
+/// Editors drawn in a window, over a text system that gives each font its own
+/// id and every character the same width.
+#[cfg(test)]
+mod window_tests {
+    use std::borrow::Cow;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use gpui::{
+        FontMetrics, FontRun, GlyphId, HeadlessAppContext, NoopTextSystem, PlatformTextSystem,
+        RenderGlyphParams, TextRenderingMode, WindowHandle, rems,
+    };
+
+    use super::*;
+    use crate::markdown::render;
+
+    #[derive(Default)]
+    struct Fonts {
+        fonts: std::sync::Mutex<Vec<Font>>,
+        /// How many times fonts were loaded.
+        loads: AtomicUsize,
+    }
+
+    impl PlatformTextSystem for Fonts {
+        fn add_fonts(&self, _: Vec<Cow<'static, [u8]>>) -> gpui::Result<()> {
+            self.loads.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+
+        fn all_font_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn font_id(&self, font: &Font) -> gpui::Result<FontId> {
+            let mut fonts = self.fonts.lock().unwrap();
+            let ix = fonts.iter().position(|known| known == font);
+            let ix = ix.unwrap_or_else(|| {
+                fonts.push(font.clone());
+                fonts.len() - 1
+            });
+            Ok(FontId(ix + 1 + 1000 * self.loads.load(Ordering::Relaxed)))
+        }
+
+        fn font_metrics(&self, font: FontId) -> FontMetrics {
+            NoopTextSystem.font_metrics(font)
+        }
+
+        fn typographic_bounds(&self, font: FontId, glyph: GlyphId) -> gpui::Result<Bounds<f32>> {
+            NoopTextSystem.typographic_bounds(font, glyph)
+        }
+
+        fn advance(&self, font: FontId, glyph: GlyphId) -> gpui::Result<Size<f32>> {
+            NoopTextSystem.advance(font, glyph)
+        }
+
+        fn glyph_for_char(&self, font: FontId, ch: char) -> Option<GlyphId> {
+            NoopTextSystem.glyph_for_char(font, ch)
+        }
+
+        fn glyph_raster_bounds(
+            &self,
+            params: &RenderGlyphParams,
+        ) -> gpui::Result<Bounds<gpui::DevicePixels>> {
+            NoopTextSystem.glyph_raster_bounds(params)
+        }
+
+        fn rasterize_glyph(
+            &self,
+            params: &RenderGlyphParams,
+            bounds: Bounds<gpui::DevicePixels>,
+        ) -> gpui::Result<(Size<gpui::DevicePixels>, Vec<u8>)> {
+            NoopTextSystem.rasterize_glyph(params, bounds)
+        }
+
+        fn layout_line(&self, text: &str, size: Pixels, runs: &[FontRun]) -> LineLayout {
+            let mut line = NoopTextSystem.layout_line(text, size, runs);
+            for (run, font) in line.runs.iter_mut().zip(runs) {
+                run.font_id = font.font_id;
+            }
+            line
+        }
+
+        fn recommended_rendering_mode(&self, font: FontId, size: Pixels) -> TextRenderingMode {
+            NoopTextSystem.recommended_rendering_mode(font, size)
+        }
+    }
+
+    struct Host {
+        editor: Entity<Editor>,
+        width: Pixels,
+        text_size: gpui::AbsoluteLength,
+        line_height: Pixels,
+        color: Hsla,
+        family: &'static str,
+    }
+
+    impl Render for Host {
+        // The tests set sizes the type scale doesn't have.
+        #[allow(clippy::disallowed_methods)]
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(self.width)
+                .text_size(self.text_size)
+                .line_height(self.line_height)
+                .text_color(self.color)
+                .font_family(self.family)
+                .child(self.editor.clone())
+        }
+    }
+
+    struct Stage {
+        cx: HeadlessAppContext,
+        window: WindowHandle<Host>,
+    }
+
+    impl Stage {
+        fn new(build: impl FnOnce(Editor, &mut Context<Editor>) -> Editor) -> Self {
+            let mut cx = HeadlessAppContext::new(Arc::new(Fonts::default()));
+            cx.update(|cx| cx.set_global(Theme::dark()));
+            let window = cx
+                .open_window(size(px(900.), px(700.)), |window, cx| {
+                    let editor = cx.new(|cx| {
+                        let editor = Editor::new(Mode::Multi, "Say something here", window, cx);
+                        build(editor, cx)
+                    });
+                    cx.new(|_| Host {
+                        editor,
+                        width: px(300.),
+                        text_size: rems(0.8).into(),
+                        line_height: px(20.),
+                        color: gpui::white(),
+                        family: "Body",
+                    })
+                })
+                .unwrap();
+            let mut stage = Self { cx, window };
+            stage.draw();
+            stage
+        }
+
+        fn shown(source: &str) -> Self {
+            Self::new(|editor, cx| {
+                let mut editor = editor.read_only().paragraph_gap(px(8.));
+                editor.set_rendered(render(source), cx);
+                editor
+            })
+        }
+
+        fn host<R>(
+            &mut self,
+            f: impl FnOnce(&mut Host, &mut Window, &mut Context<Host>) -> R,
+        ) -> R {
+            self.window.update(&mut self.cx, f).unwrap()
+        }
+
+        fn editor<R>(
+            &mut self,
+            f: impl FnOnce(&mut Editor, &mut Window, &mut Context<Editor>) -> R,
+        ) -> R {
+            self.host(|host, window, cx| host.editor.update(cx, |editor, cx| f(editor, window, cx)))
+        }
+
+        fn draw(&mut self) {
+            self.host(|_, _, cx| cx.notify());
+        }
+
+        fn layout(&mut self) -> Rc<TextLayout> {
+            self.draw();
+            self.editor(|editor, _, _| editor.layout.clone().unwrap())
+        }
+
+        /// The layout with every glyph, style and place in it.
+        fn dump(&mut self) -> String {
+            let layout = self.layout();
+            let mut dump = format!("{:?} {:?}", layout.height, layout.width);
+            for para in &layout.paras {
+                dump += &format!("\n{:?} {:?} {:?}", para.left, para.top, para.line);
+            }
+            for (para, row) in layout.rows() {
+                dump += &format!("\n{:?} {} {} {:?}", para.left, row.start, row.end, row.top);
+            }
+            for (bounds, _) in &layout.backdrops {
+                dump += &format!("\n{bounds:?}");
+            }
+            dump
+        }
+    }
+
+    const SOURCE: &str = "# Head\n\nSome **bold** `code` in a paragraph that goes on for a \
+        few rows.\n\n- one\n- two\n\n> said\n\n```\nlet a = 1;\n```\n\n| a | b |\n| - | - |\n| c | d |\n";
+
+    /// Draws after `change`, checking that it shows and that a layout made from
+    /// nothing comes out the same.
+    fn changes(stage: &mut Stage, what: &str, change: impl FnOnce(&mut Stage)) {
+        let before = stage.dump();
+        change(stage);
+        let after = stage.dump();
+        assert_ne!(after, before, "{what} left the layout as it was");
+        stage.editor(|editor, _, _| editor.laid_out = None);
+        assert_eq!(after, stage.dump(), "{what} left something behind");
+    }
+
+    #[test]
+    fn a_shown_text_keeps_its_layout_until_something_in_it_changes() {
+        let mut stage = Stage::shown(SOURCE);
+        let first = stage.layout();
+        stage.editor(|editor, _, cx| editor.select_all_text(cx));
+        assert!(Rc::ptr_eq(&first, &stage.layout()));
+
+        type Change = fn(&mut Editor);
+        let contents: [(&str, Change); 11] = [
+            ("text", |editor| {
+                editor.content = editor.content.replace("two", "TWO")
+            }),
+            ("style", |editor| {
+                let bold = editor.spans.iter_mut().find(|span| span.style.bold);
+                bold.unwrap().style.italic = true;
+            }),
+            ("link", |editor| {
+                let code = editor.spans.iter_mut().find(|span| span.style.code);
+                code.unwrap().style.link = Some("https://a.test".into());
+            }),
+            ("composed text", |editor| editor.marked = Some(2..4)),
+            ("tints", |editor| {
+                editor.tinted = editor.content.clone();
+                editor.tints = vec![Tint {
+                    range: 0..3,
+                    color: gpui::red(),
+                    background: gpui::blue(),
+                }];
+            }),
+            ("tight lines", |editor| editor.tight.clear()),
+            ("quotes", |editor| editor.quotes.clear()),
+            ("lists", |editor| editor.lists.clear()),
+            ("blocks", |editor| editor.blocks.clear()),
+            ("paragraph gap", |editor| {
+                editor.paragraph_gap = Some(px(3.))
+            }),
+            ("wrapping", |editor| editor.mode = Mode::Single),
+        ];
+        for (what, change) in contents {
+            changes(&mut stage, what, |stage| {
+                stage.editor(|editor, _, _| change(editor));
+            });
+        }
+    }
+
+    #[test]
+    fn a_shown_text_keeps_its_layout_until_what_is_around_it_changes() {
+        let mut stage = Stage::shown(SOURCE);
+        let first = stage.layout();
+        assert!(Rc::ptr_eq(&first, &stage.layout()));
+
+        type Change = fn(&mut Stage);
+        let around: [(&str, Change); 8] = [
+            ("width", |stage| {
+                stage.host(|host, _, _| host.width = px(220.))
+            }),
+            ("text size", |stage| {
+                stage.host(|host, _, _| host.text_size = rems(1.).into())
+            }),
+            ("root text size", |stage| {
+                stage.host(|_, window, _| window.set_rem_size(px(19.)))
+            }),
+            ("line height", |stage| {
+                stage.host(|host, _, _| host.line_height = px(27.))
+            }),
+            ("color", |stage| {
+                stage.host(|host, _, _| host.color = gpui::red())
+            }),
+            ("font", |stage| {
+                stage.host(|host, _, _| host.family = "Other")
+            }),
+            ("theme", |stage| {
+                stage.cx.update(|cx| cx.set_global(Theme::light()))
+            }),
+            ("loaded fonts", |stage| {
+                stage
+                    .cx
+                    .update(|cx| cx.text_system().add_fonts(Vec::new()).unwrap())
+            }),
+        ];
+        for (what, change) in around {
+            changes(&mut stage, what, change);
+        }
+    }
+
+    #[test]
+    fn setting_text_replaces_what_an_editor_shows() {
+        let mut stage = Stage::shown(SOURCE);
+        changes(&mut stage, "markdown", |stage| {
+            stage.editor(|editor, _, cx| editor.set_rendered(render("*new* words"), cx));
+        });
+        changes(&mut stage, "same words, other style", |stage| {
+            stage.editor(|editor, _, cx| editor.set_rendered(render("**new** words"), cx));
+        });
+        changes(&mut stage, "plain text", |stage| {
+            stage.editor(|editor, _, cx| editor.set_text("new words", cx));
+        });
+        changes(&mut stage, "no text", |stage| {
+            stage.editor(|editor, _, cx| editor.set_text("", cx));
+        });
+        changes(&mut stage, "placeholder tints", |stage| {
+            let tint = Tint {
+                range: 4..9,
+                color: gpui::red(),
+                background: gpui::red(),
+            };
+            stage.editor(|editor, _, cx| editor.set_placeholder_tints(vec![tint], cx));
+        });
+        changes(&mut stage, "placeholder", |stage| {
+            stage.editor(|editor, _, _| editor.placeholder = "Something else".into());
+        });
+    }
+
+    #[test]
+    fn a_text_laid_out_at_two_widths_in_turn_keeps_both() {
+        let mut stage = Stage::shown(SOURCE);
+        let wide = stage.layout();
+        stage.host(|host, _, _| host.width = px(200.));
+        let narrow = stage.layout();
+        assert!(narrow.height > wide.height);
+        stage.host(|host, _, _| host.width = px(300.));
+        assert!(Rc::ptr_eq(&wide, &stage.layout()));
+        for width in 100..120 {
+            stage.host(|host, _, _| host.width = px(width as f32));
+            stage.draw();
+        }
+        let kept = stage.editor(|editor, _, _| editor.laid_out.as_ref().unwrap().layouts.len());
+        assert_eq!(kept, KEPT_LAYOUTS);
+    }
+
+    #[test]
+    fn typing_shows_at_once_and_an_edited_text_keeps_no_layout_between_frames() {
+        let mut stage = Stage::new(|mut editor, cx| {
+            editor.set_text("first line\nsecond line", cx);
+            editor
+        });
+        for typed in ["a", "\n", "é", "🎉 and more words than fit on a row"] {
+            changes(&mut stage, typed, |stage| {
+                stage.editor(|editor, window, cx| {
+                    editor.replace_text_in_range(None, typed, window, cx);
+                });
+            });
+            assert!(stage.editor(|editor, _, _| editor.laid_out.is_none()));
+        }
+        changes(&mut stage, "composing", |stage| {
+            stage.editor(|editor, window, cx| {
+                editor.replace_and_mark_text_in_range(None, "に", None, window, cx);
+            });
+        });
+        changes(&mut stage, "undo", |stage| {
+            stage.editor(|editor, window, cx| {
+                editor.unmark_text(window, cx);
+                editor.undo(&Undo, window, cx);
+            });
+        });
+    }
+
+    #[test]
+    fn clicks_follow_a_text_that_changed_under_them() {
+        let mut stage = Stage::shown("aaaa bbbb");
+        let at = |stage: &mut Stage, x: f32, y: f32| {
+            stage.draw();
+            stage.editor(|editor, _, _| editor.index_for_position(point(px(x), px(y))))
+        };
+        assert_eq!(at(&mut stage, 1., 30.), 0);
+        stage.editor(|editor, _, cx| editor.set_rendered(render("aaaa\n\nbbbb"), cx));
+        // The second paragraph starts a gap below the first.
+        assert_eq!(at(&mut stage, 1., 30.), 5);
+        stage.host(|host, _, _| host.line_height = px(60.));
+        assert_eq!(at(&mut stage, 1., 30.), 0);
     }
 }

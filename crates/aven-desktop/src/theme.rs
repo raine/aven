@@ -26,7 +26,7 @@ fn ca(hex_rgba: u32) -> Hsla {
     rgba(hex_rgba).into()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Theme {
     pub dark: bool,
     pub chrome: Hsla,
