@@ -51,7 +51,7 @@ use aven_host::time_input::{parse_available_at_input, parse_due_on_input};
 use chrono::Local;
 use sqlx::ConnectOptions as _;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -2651,7 +2651,23 @@ impl Actor {
         }
     }
 
+    /// Handles a request that `waiting` ones follow. The session only shows the
+    /// newest details it asked for, so older ones are not read. Everything else
+    /// about their request still happens in its turn.
+    async fn handle_before(&mut self, request: Request, waiting: &VecDeque<Request>) {
+        let replaced = request.command.loads_detail()
+            && waiting.iter().any(|next| next.command.loads_detail());
+        if !replaced {
+            return self.handle(request).await;
+        }
+        self.handled = request.id;
+        if let Command::LoadDetail(id) = request.command {
+            self.selected = Some(id);
+        }
+    }
+
     async fn run(mut self, mut requests: mpsc::UnboundedReceiver<Request>) {
+        let mut waiting = VecDeque::new();
         let mut writes = OutsideWrites::open(&self.database).await.ok();
         let mut watched = self.database.clone();
         let mut poll = interval(POLL_INTERVAL);
@@ -2661,9 +2677,12 @@ impl Actor {
         clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                request = requests.recv() => {
+                request = next_request(&mut waiting, &mut requests) => {
                     let Some(request) = request else { break };
-                    self.handle(request).await;
+                    while let Ok(next) = requests.try_recv() {
+                        waiting.push_back(next);
+                    }
+                    self.handle_before(request, &waiting).await;
                     if watched != self.database {
                         watched = self.database.clone();
                         writes = OutsideWrites::open(&watched).await.ok();
@@ -2679,6 +2698,17 @@ impl Actor {
                 }
             }
         }
+    }
+}
+
+/// The oldest request, from those already taken off the channel first.
+async fn next_request(
+    waiting: &mut VecDeque<Request>,
+    requests: &mut mpsc::UnboundedReceiver<Request>,
+) -> Option<Request> {
+    match waiting.pop_front() {
+        Some(request) => Some(request),
+        None => requests.recv().await,
     }
 }
 
@@ -4444,6 +4474,60 @@ mod tests {
         actor.outside_change().await;
         assert!(actor.store.tasks.iter().all(|item| item.task.id != stored));
         bodies(&mut replies);
+    }
+
+    #[tokio::test]
+    async fn waiting_detail_loads_give_way_to_the_newest_and_nothing_else_does() {
+        let (directory, mut actor, mut replies) = actor("First").await;
+        for title in ["Second", "Third"] {
+            actor.store.create_task(draft(title), None).await.unwrap();
+        }
+        let [first, second, third] =
+            ["First", "Second", "Third"].map(|title| task_id(&actor, title));
+        let (requests, received) = mpsc::unbounded_channel();
+        let commands = [
+            Command::LoadDetail(first.clone()),
+            Command::SetStatus(first.clone(), TaskStatus::Done),
+            Command::Peek(second.clone()),
+            Command::SetTitle(second.clone(), "Renamed".to_string()),
+            Command::LoadDetail(second),
+            Command::LoadDetail(third.clone()),
+            Command::CopyReport(third.clone()),
+            Command::Quit,
+        ];
+        for (at, command) in commands.into_iter().enumerate() {
+            let id = at as u64 + 1;
+            requests.send(Request { id, command }).unwrap();
+        }
+        drop(requests);
+
+        actor.run(received).await;
+
+        let replies: Vec<Reply> = std::iter::from_fn(|| replies.try_recv().ok()).collect();
+        let answered = |wanted: fn(&ReplyBody) -> bool| -> Vec<u64> {
+            let matching = replies.iter().filter(|reply| wanted(&reply.body));
+            matching.map(|reply| reply.request).collect()
+        };
+        assert_eq!(answered(|body| matches!(body, ReplyBody::Detail(_))), [6]);
+        // A clock or outside-write refresh may add lists of its own.
+        let mut lists = answered(|body| matches!(body, ReplyBody::List(_)));
+        lists.dedup();
+        assert!(lists.is_sorted() && lists.contains(&2) && lists.contains(&4));
+        assert_eq!(answered(|body| matches!(body, ReplyBody::Copied(_))), [7]);
+        assert_eq!(answered(|body| matches!(body, ReplyBody::Stopped)), [8]);
+        assert!(replies.iter().any(|reply| matches!(
+            &reply.body,
+            ReplyBody::Detail(detail) if detail.task_id == third
+        )));
+        // The skipped load still selected the task, which keeps its finished row.
+        let kept = replies.iter().find_map(|reply| match &reply.body {
+            ReplyBody::List(list) if reply.request == 2 => Some(list.row(&first).is_some()),
+            _ => None,
+        });
+        assert_eq!(kept, Some(true));
+        let path = directory.path().join("db.sqlite");
+        let store = open_store(&path, &AppConfig::default()).await.unwrap();
+        assert!(store.tasks.iter().any(|item| item.task.title == "Renamed"));
     }
 
     #[tokio::test]

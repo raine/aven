@@ -861,6 +861,12 @@ impl Command {
         )
     }
 
+    /// Whether this only asks for a task's details. The session shows those of
+    /// the newest such request and ignores the rest.
+    pub fn loads_detail(&self) -> bool {
+        matches!(self, Self::LoadDetail(_) | Self::Peek(_))
+    }
+
     /// Whether lists from before this command must be dropped.
     pub fn is_mutation(&self) -> bool {
         !matches!(
