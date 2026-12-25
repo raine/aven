@@ -75,7 +75,8 @@ const NOTIFICATIONS_OFF_WINDOW: i64 = 7 * 24 * 60 * 60;
 /// How often the app looks for notifications another process queued, such
 /// as the daemon's reminders and the CLI's.
 const DELIVERY_POLL: Duration = Duration::from_secs(2);
-/// Dates and availability change with the clock, with no write to notice.
+/// Dates and availability change with the clock, with no write to notice. This
+/// also bounds how long the list can miss anything else.
 const CLOCK_INTERVAL: Duration = Duration::from_secs(60);
 /// Coalesces a burst of local changes into one sync round.
 const SYNC_DEBOUNCE: Duration = Duration::from_millis(700);
@@ -2789,6 +2790,7 @@ impl Actor {
         let mut clock = interval_at(Instant::now() + POLL_INTERVAL, CLOCK_INTERVAL);
         clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
+            let loaded = self.store.last_refresh;
             tokio::select! {
                 request = next_request(&mut waiting, &mut requests) => {
                     let Some(request) = request else { break };
@@ -2805,6 +2807,11 @@ impl Actor {
                         self.outside_change().await;
                     }
                 }
+            }
+            // Any load read the clock too, so the next one is due a full
+            // interval later.
+            if self.store.last_refresh != loaded {
+                clock.reset();
             }
         }
     }
