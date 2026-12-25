@@ -368,6 +368,7 @@ impl Root {
         self.session.open(id);
         self.load_selection(window, cx);
         self.reveal_selection();
+        self.reveal_card();
         cx.notify();
     }
 

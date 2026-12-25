@@ -1,18 +1,272 @@
 //! The columns layout: the view's groups side by side, with cards to drag.
+use std::collections::HashMap;
+
 use accesskit::Role;
 use aven_core::choices::TaskStatus;
 use aven_core::ids::TaskId;
 use gpui::{
-    Context, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Render, Window, div,
-    prelude::*,
+    Axis, Context, FontWeight, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
+    Pixels, Point, Render, ScrollDelta, ScrollEvent, ScrollHandle, TouchPhase, Window, div, list,
+    point, prelude::*,
 };
 
-use crate::adapter::{Group, TaskRow};
+use crate::adapter::{Group, Snapshot, TaskRow};
 use crate::kit::*;
 use crate::shell::Root;
 use crate::theme::{Theme, theme};
 
 const COLUMN_BASIS: f32 = 200.;
+/// Around and between the cards of a column.
+const CARD_GAP: f32 = 6.;
+/// How far past the viewport a column measures its cards.
+const OVERDRAW: f32 = 600.;
+/// What a card and its gap take when it has not been measured: two lines of
+/// title in the text size's own pixels.
+const TYPICAL_CARD: f32 = 83.;
+
+/// What the columns layout keeps between frames.
+#[derive(Default)]
+pub(crate) struct Board {
+    columns: Vec<Column>,
+    /// Scrolls the columns sideways.
+    across: ScrollHandle,
+    /// Holds a trackpad gesture to one axis, whichever column it is over.
+    gesture: Gesture,
+}
+
+/// The axis a scroll gesture follows, from its recent travel. GPUI's
+/// `OngoingScroll` holds on to the axis of the first packet until one of 6 px
+/// arrives, so a slow swipe that starts with a pixel of drift goes nowhere.
+#[derive(Default)]
+struct Gesture {
+    travel: Point<f32>,
+    axis: Option<Axis>,
+}
+
+impl Gesture {
+    /// How much of the earlier travel still counts at the next packet.
+    const MEMORY: f32 = 0.8;
+    /// How many times farther the other axis has to go to take over.
+    const TURN: f32 = 1.5;
+
+    fn axis(&mut self, event: &ScrollEvent, delta: Point<Pixels>) -> Axis {
+        let (x, y) = (f32::from(delta.x.abs()), f32::from(delta.y.abs()));
+        let longer = |x: f32, y: f32| {
+            if x > y {
+                Axis::Horizontal
+            } else {
+                Axis::Vertical
+            }
+        };
+        // Every notch of a wheel is a gesture of its own.
+        if matches!(event.delta, ScrollDelta::Lines(_)) {
+            *self = Self::default();
+            return longer(x, y);
+        }
+        // Momentum follows the fingers' lift and keeps their axis.
+        if event.touch_phase == TouchPhase::Started {
+            *self = Self::default();
+        }
+        self.travel = point(
+            self.travel.x * Self::MEMORY + x,
+            self.travel.y * Self::MEMORY + y,
+        );
+        let Point { x, y } = self.travel;
+        let axis = match self.axis {
+            Some(Axis::Horizontal) if y > x * Self::TURN => Axis::Vertical,
+            Some(Axis::Vertical) if x > y * Self::TURN => Axis::Horizontal,
+            Some(axis) => axis,
+            None if x == y => return Axis::Vertical,
+            None => longer(x, y),
+        };
+        self.axis = Some(axis);
+        axis
+    }
+}
+
+/// What a card's height depends on, and which card it is.
+#[derive(PartialEq)]
+struct Card {
+    id: TaskId,
+    title: String,
+}
+
+struct Column {
+    name: String,
+    /// The cards `list` has entries for.
+    cards: Vec<Card>,
+    list: ListState,
+}
+
+impl Board {
+    /// Takes the cards of a new snapshot. Each column stays where it was
+    /// scrolled to. `moved` is the task a local write moved, if one did.
+    pub(crate) fn update(&mut self, snapshot: &Snapshot, moved: Option<&TaskId>) {
+        if !snapshot.view.columns {
+            *self = Self::default();
+            return;
+        }
+        let mut old = std::mem::take(&mut self.columns);
+        for group in &snapshot.groups {
+            let known = old.iter().position(|column| column.name == group.name);
+            let mut column = known.map_or_else(
+                || Column {
+                    name: group.name.clone(),
+                    cards: Vec::new(),
+                    list: ListState::new(0, ListAlignment::Top, gpui::px(OVERDRAW)),
+                },
+                |at| old.remove(at),
+            );
+            let cards = group.rows.iter().map(|row| {
+                let task = &snapshot.tasks[*row];
+                Card {
+                    id: task.id.clone(),
+                    title: task.title.clone(),
+                }
+            });
+            column.update(cards.collect(), moved);
+            self.columns.push(column);
+        }
+    }
+
+    /// Measures every card again, for a new text size.
+    pub(crate) fn remeasure(&self) {
+        for column in &self.columns {
+            column.list.remeasure();
+        }
+    }
+
+    /// Scrolls everything back to the start.
+    pub(crate) fn rewind(&self) {
+        self.across.set_offset(Point::default());
+        for column in &self.columns {
+            column.list.scroll_to(ListOffset::default());
+        }
+    }
+
+    /// Scrolls as little as shows all of the card.
+    pub(crate) fn reveal(&self, id: &TaskId) {
+        for (index, column) in self.columns.iter().enumerate() {
+            if let Some(card) = column.cards.iter().position(|card| card.id == *id) {
+                self.across.scroll_to_item(index);
+                column.reveal(card);
+                return;
+            }
+        }
+    }
+
+    /// Scrolls along the gesture's axis: the column under the pointer, or the
+    /// columns sideways. Returns whether anything moved, and whether the event
+    /// is used up.
+    fn scroll(&mut self, column: usize, event: &ScrollEvent) -> (bool, bool) {
+        let delta = event.delta.pixel_delta(px(UI_LINE_HEIGHT).round());
+        if self.gesture.axis(event, delta) == Axis::Horizontal {
+            let before = self.across.offset();
+            let max = self.across.max_offset().x;
+            let x = (before.x + delta.x).clamp(-max, gpui::px(0.));
+            self.across.set_offset(point(x, before.y));
+            return (x != before.x, true);
+        }
+        let column = &self.columns[column];
+        let moved = column.scroll(delta.y);
+        // Over a column with nothing to scroll, a wheel moves the columns.
+        (moved, moved || column.scrolls())
+    }
+}
+
+impl Column {
+    /// Replaces only the entries that changed, so the others keep their
+    /// measured heights.
+    fn update(&mut self, cards: Vec<Card>, moved: Option<&TaskId>) {
+        if cards == self.cards {
+            return;
+        }
+        let top = self.list.logical_scroll_top();
+        let shared = cards.len().min(self.cards.len());
+        let start = (0..shared)
+            .find(|ix| cards[*ix] != self.cards[*ix])
+            .unwrap_or(shared);
+        let end = (0..shared - start)
+            .find(|ix| cards[cards.len() - 1 - ix] != self.cards[self.cards.len() - 1 - ix])
+            .unwrap_or(shared - start);
+        self.list
+            .splice(start..self.cards.len() - end, cards.len() - end - start);
+        self.list.scroll_to(self.place(&cards, top, moved));
+        self.cards = cards;
+    }
+
+    /// Where `top` is once the column holds `cards`. A column at its start
+    /// stays there, so cards added on top show. Otherwise the first card in
+    /// view stays put, and if it left, the next one takes its place.
+    fn place(&self, cards: &[Card], top: ListOffset, moved: Option<&TaskId>) -> ListOffset {
+        if top == ListOffset::default() {
+            return top;
+        }
+        let places: HashMap<&TaskId, usize> = cards
+            .iter()
+            .enumerate()
+            .map(|(ix, card)| (&card.id, ix))
+            .collect();
+        let anchor = self.cards[top.item_ix.min(self.cards.len())..]
+            .iter()
+            .filter(|card| Some(&card.id) != moved)
+            .find_map(|card| places.get(&card.id));
+        ListOffset {
+            item_ix: anchor.copied().unwrap_or(top.item_ix),
+            ..top
+        }
+    }
+
+    fn scrolls(&self) -> bool {
+        self.list.max_offset_for_scrollbar().y > gpui::px(0.)
+    }
+
+    /// Scrolls by `delta`, down the column when negative. Returns whether the
+    /// position changed.
+    fn scroll(&self, delta: Pixels) -> bool {
+        let before = self.list.logical_scroll_top();
+        let mut rest = delta;
+        // Offsets in pixels only count measured cards.
+        if self.list.bounds_for_item(before.item_ix).is_some() {
+            let offset = self.list.scroll_px_offset_for_scrollbar();
+            let target = offset.y + delta;
+            self.list.set_offset_from_scrollbar(point(offset.x, target));
+            rest = target - self.list.scroll_px_offset_for_scrollbar().y;
+        }
+        // A fast wheel can pass every measured card in one frame. The cards
+        // beyond them go by an estimate, and the next layout stops it at the end.
+        let cards = (rest.abs() / px(TYPICAL_CARD)).round() as usize;
+        if cards > 0 && self.scrolls() && self.list.is_scrolled_to_end().is_none() {
+            let top = self.list.logical_scroll_top();
+            self.list.scroll_to(ListOffset {
+                item_ix: if rest > gpui::px(0.) {
+                    top.item_ix.saturating_sub(cards)
+                } else {
+                    top.item_ix + cards
+                },
+                ..top
+            });
+        }
+        self.list.logical_scroll_top() != before
+    }
+
+    fn reveal(&self, card: usize) {
+        let view = self.list.viewport_bounds();
+        match self.list.bounds_for_item(card) {
+            Some(bounds) if bounds.top() >= view.top() => {
+                let hidden = bounds.bottom() + px(CARD_GAP) - view.bottom();
+                if hidden > gpui::px(0.) {
+                    self.list.scroll_by(hidden.min(bounds.top() - view.top()));
+                }
+            }
+            // Above the viewport, or too far below it to have been measured.
+            _ => self.list.scroll_to(ListOffset {
+                item_ix: card,
+                offset_in_item: gpui::px(0.),
+            }),
+        }
+    }
+}
 
 /// A card on its way to another column.
 #[derive(Clone)]
@@ -116,24 +370,47 @@ impl Root {
         &self,
         index: usize,
         group: &Group,
-        active: bool,
         cx: &mut Context<Self>,
         t: &Theme,
     ) -> impl IntoElement + use<> {
         let lane = group.lane;
         let over = t.ring(t.accent);
-        let mut cards = div()
+        let state = self.board.columns[index].list.clone();
+        let cards = list(
+            state,
+            cx.processor(move |this: &mut Self, ix: usize, window: &mut Window, cx| {
+                let t = theme(cx);
+                let snapshot = &this.session.snapshot;
+                let row = &snapshot.tasks[snapshot.groups[index].rows[ix]];
+                // The list ignores its own horizontal padding.
+                div()
+                    .px(px(CARD_GAP))
+                    .pt(px(CARD_GAP))
+                    .child(this.card(row, window.is_window_active(), cx, &t))
+                    .into_any_element()
+            }),
+        )
+        .size_full()
+        .pb(px(CARD_GAP));
+        // Over the list, so that wheel events get here before it sees them.
+        let wheel = div().absolute().inset_0().on_scroll(cx.listener(
+            move |this, event: &ScrollEvent, _, cx| {
+                let (moved, used) = this.board.scroll(index, event);
+                if used {
+                    cx.stop_propagation();
+                }
+                if moved {
+                    cx.notify();
+                }
+            },
+        ));
+        let cards = div()
             .id(("column-cards", index))
+            .relative()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .p(px(6.))
-            .flex()
-            .flex_col()
-            .gap(px(6.));
-        for task in &group.rows {
-            cards = cards.child(self.card(&self.session.snapshot.tasks[*task], active, cx, t));
-        }
+            .child(cards)
+            .child(wheel);
         div()
             .id(("column", index))
             .role(Role::List)
@@ -177,11 +454,7 @@ impl Root {
             .child(cards)
     }
 
-    pub(crate) fn render_board(
-        &self,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    pub(crate) fn render_board(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let mut board = div()
             .id("board")
@@ -191,10 +464,14 @@ impl Root {
             .p(px(12.))
             .flex()
             .gap(px(10.))
-            .overflow_x_scroll();
+            .overflow_x_scroll()
+            .track_scroll(&self.board.across);
         for (index, group) in self.session.snapshot.groups.iter().enumerate() {
-            board = board.child(self.column(index, group, active, cx, &t));
+            board = board.child(self.column(index, group, cx, &t));
         }
         board
     }
 }
+
+#[cfg(test)]
+mod tests;

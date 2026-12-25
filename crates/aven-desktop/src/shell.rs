@@ -23,6 +23,7 @@ use crate::adapter::{
     Bulk, Command, DateTone, DeletedFilter, KnownDatabase, LedgerLine, Note, Prefs, Replies, Reply,
     RowDate, SavedDrafts, SavedWindow, TaskRow, ThemePref, WindowMode, supports_columns,
 };
+use crate::board::Board;
 use crate::bounce::{Bounce, ListBounce};
 use crate::commands::view_name;
 use crate::composer::Composer;
@@ -403,6 +404,7 @@ pub struct Root {
     pub(crate) session: Session,
     items: Vec<Item>,
     list: ListState,
+    pub(crate) board: Board,
     bounce: Rc<RefCell<Bounce>>,
     glide: Option<Glide>,
     /// The switch toggled last, with a run and when it was toggled.
@@ -553,6 +555,7 @@ impl Root {
             session,
             items: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(300.)).measure_all(),
+            board: Board::default(),
             bounce: Rc::default(),
             glide: None,
             switched: Default::default(),
@@ -602,6 +605,7 @@ impl Root {
             intro: Playback::default(),
         };
         this.rebuild(false, &[]);
+        this.board.update(&this.session.snapshot, None);
         this.load_selection(window, cx);
         window.focus(&this.focus, cx);
         // Apply data already loaded during native initialization before drawing.
@@ -672,6 +676,7 @@ impl Root {
         self.rebuild(false, &[]);
         // The entries stay the same but their heights do not.
         self.list.remeasure();
+        self.board.remeasure();
         cx.notify();
     }
 
@@ -937,6 +942,8 @@ impl Root {
         }
         if applied.list {
             self.rebuild(applied.moved.is_some(), &applied.left);
+            self.board
+                .update(&self.session.snapshot, applied.moved.as_ref());
             if !applied.left.is_empty() {
                 self.repaint_after(LEAVE_DURATION, cx);
             }
@@ -977,6 +984,11 @@ impl Root {
             self.commit_title(cx);
             self.load_selection(window, cx);
             self.reveal_selection();
+            // A new list picks a selection of its own, which is no reason to
+            // scroll the columns away from what is being read.
+            if !applied.list {
+                self.reveal_card();
+            }
         } else {
             if applied.moved.is_some() && applied.moved == self.session.selected {
                 self.reveal_selection();
@@ -1299,6 +1311,14 @@ impl Root {
         }
     }
 
+    /// Brings the selected card into view in the columns layout. Pointing at a
+    /// card leaves the columns still, so only the keyboard and jumps do this.
+    pub(crate) fn reveal_card(&self) {
+        if let Some(id) = &self.session.selected {
+            self.board.reveal(id);
+        }
+    }
+
     /// Where a task's row sits in the list content before scaling, while it is
     /// laid out.
     fn row_top(&self, id: &TaskId) -> Option<f32> {
@@ -1362,6 +1382,8 @@ impl Root {
             }
         } else if let Some(id) = self.session.neighbour(delta) {
             self.select(id, window, cx);
+            self.reveal_card();
+            cx.notify();
         }
     }
 
@@ -1394,6 +1416,7 @@ impl Root {
         } else if let Some(id) = self.session.first_task() {
             self.select(id, window, cx);
             self.list_to_top();
+            self.reveal_card();
             cx.notify();
         }
     }
@@ -3360,8 +3383,14 @@ impl Root {
         let expanded = self.session.expanded;
         let columns = self.session.snapshot.view.columns;
         let list_el = self.render_list(window, cx);
-        let board =
-            (columns && !expanded).then(|| self.render_board(window.is_window_active(), cx));
+        let board_shown = columns
+            && !expanded
+            && self.session.review.is_none()
+            && self.session.settings.is_none();
+        if !board_shown {
+            self.board.rewind();
+        }
+        let board = board_shown.then(|| self.render_board(cx));
         let doc = expanded.then(|| self.render_doc(window, cx));
         let logged = self.session.snapshot.view.query == TaskQuery::RecentActions;
         let reviewing = self.session.review.is_some();
