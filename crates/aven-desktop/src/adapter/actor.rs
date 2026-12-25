@@ -1041,13 +1041,36 @@ impl Actor {
         images
     }
 
+    /// An epic's children by id, without those that cannot be read. One bad
+    /// child fails a batch, so a failed batch is read again child by child.
+    async fn child_items(&self, item: &TaskListItem) -> HashMap<TaskId, TaskListItem> {
+        let ids: Vec<TaskId> = (item.epic_children.iter())
+            .map(|link| link.task_id.clone())
+            .collect();
+        let items = match self.store.load_task_items(&ids).await {
+            Ok(items) => items,
+            Err(_) => {
+                let mut items = Vec::new();
+                for id in &ids {
+                    items.extend(self.store.load_task_item(id).await.ok().flatten());
+                }
+                items
+            }
+        };
+        items
+            .into_iter()
+            .map(|item| (item.task.id.clone(), item))
+            .collect()
+    }
+
     /// An epic's children with what `kidRow` says about each. A child that
     /// cannot be read stays out of the section until the next load.
     async fn children(&self, item: &TaskListItem) -> Vec<Child> {
         let today = Local::now().date_naive();
+        let items = self.child_items(item).await;
         let mut children = Vec::new();
         for link in &item.epic_children {
-            let Ok(Some(child)) = self.store.load_task_item(&link.task_id).await else {
+            let Some(child) = items.get(&link.task_id) else {
                 continue;
             };
             let blocker = child
@@ -4255,6 +4278,60 @@ mod tests {
             toast.detail.as_deref(),
             Some("Launch still has 2 open tasks")
         );
+    }
+
+    #[tokio::test]
+    async fn an_epic_lists_its_children_in_order_without_one_that_cannot_be_read() {
+        let (_directory, mut actor, mut replies) = actor("Loose").await;
+        let epic = TaskDraft {
+            is_epic: true,
+            ..draft("Launch")
+        };
+        actor.store.create_task(epic, None).await.unwrap();
+        let epic = task_id(&actor, "Launch");
+        for title in ["First", "Second", "Third", "Fourth"] {
+            let child = Command::CreateChild(epic.clone(), title.to_string());
+            run(&mut actor, child).await;
+        }
+        let (first, second) = (task_id(&actor, "First"), task_id(&actor, "Second"));
+        run(&mut actor, Command::AddBlocker(second.clone(), first)).await;
+        bodies(&mut replies);
+        let item = actor.store.load_task_item(&epic).await.unwrap().unwrap();
+        let linked: Vec<TaskId> = (item.epic_children.iter())
+            .map(|link| link.task_id.clone())
+            .collect();
+        assert_eq!(linked.len(), 4);
+
+        run(&mut actor, Command::Peek(epic.clone())).await;
+        let children = detail_in(bodies(&mut replies)).children;
+        let shown: Vec<TaskId> = (children.iter())
+            .map(|child| child.link.id.clone())
+            .collect();
+        assert_eq!(shown, linked);
+        let waiting = children.iter().find(|child| child.link.id == second);
+        assert!(waiting.unwrap().note.starts_with("Waits on "));
+
+        // Text that is not UTF-8 fails every read that includes this task.
+        let bad = task_id(&actor, "Third");
+        let mut connection = SqliteConnectOptions::new()
+            .filename(&actor.database)
+            .connect()
+            .await
+            .unwrap();
+        sqlx::query("UPDATE tasks SET description = CAST(x'ff' AS TEXT) WHERE id = ?")
+            .bind(bad.as_str())
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        assert!(actor.store.load_task_item(&bad).await.is_err());
+
+        run(&mut actor, Command::Peek(epic)).await;
+        let children = detail_in(bodies(&mut replies)).children;
+        let shown: Vec<TaskId> = (children.iter())
+            .map(|child| child.link.id.clone())
+            .collect();
+        let readable: Vec<TaskId> = linked.into_iter().filter(|id| *id != bad).collect();
+        assert_eq!(shown, readable);
     }
 
     #[tokio::test]
