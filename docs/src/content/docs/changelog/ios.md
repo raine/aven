@@ -5,6 +5,14 @@ description: Release notes for Aven for iPhone.
 
 ## Unreleased
 
+- Fix: Due dates keep the right year on iPhones that use a non-Gregorian calendar, such as Buddhist, and tasks no longer show as overdue by mistake.
+- Fix: Tell Aven saves a chat even when the project list fails to load as it opens.
+- Fix: Resending a request after Aven Cloud fails partway through continues from the work already done instead of starting again.
+- Fix: Tell Aven shows as unavailable only when its server can't be used, not after a problem on the iPhone itself.
+- Fix: Tell Aven no longer adds blank notes.
+- Fix: Choosing the priority already selected in a task Aven drafted no longer counts as an edit.
+- Fix: Disconnecting and erasing device data also forgets AI consent, Tell Aven choices and voice settings.
+
 ## 1.0.7 (2026-11-08)
 
 - Updated encryption compliance for distribution in France.

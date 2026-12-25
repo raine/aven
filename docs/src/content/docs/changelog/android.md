@@ -5,6 +5,13 @@ description: Release notes for Aven for Android.
 
 ## Unreleased
 
+- Fix: The queue updates right away after you change a task from its details, including while offline.
+- Fix: **New chat** in Tell Aven opens right away after you confirm leaving a chat with pending changes.
+- Fix: A chat started from a task keeps that task as context if you stop the first request.
+- Fix: When Tell Aven can't open a chat, it offers **Retry** and keeps your draft.
+- Fix: Tell Aven no longer adds blank notes.
+- Fix: Disconnecting and erasing device data also forgets AI consent and Tell Aven choices.
+
 ## 0.3.2 (2026-11-13)
 
 - New: Share one diagnostic file from Settings to help troubleshoot sync, pairing and AI problems. Nothing is sent unless you choose to share it.
