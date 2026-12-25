@@ -9,10 +9,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, DispatchPhase, Element, ElementId, GlobalElementId,
-    Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, ListState, OngoingScroll,
-    Pixels, ScrollDelta, ScrollEvent, TouchPhase, Window, point, px,
+    AnyElement, App, Axis, Bounds, ContentMask, DispatchPhase, Element, ElementId, GlobalElementId,
+    Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, ListState, Pixels,
+    ScrollDelta, ScrollEvent, TouchPhase, Window, point, px,
 };
+
+use crate::gesture::Gesture;
 
 /// Fraction of scroll travel the stretched edge follows at first.
 const TRACKING: f32 = 0.075;
@@ -173,7 +175,8 @@ pub struct Bounce {
     /// The edge already answered the rest of this gesture. The momentum that
     /// follows still scrolls the content back, but no longer moves the edge.
     spent: bool,
-    ongoing_scroll: OngoingScroll,
+    /// Holds a gesture to one axis.
+    gesture: Gesture,
 }
 
 impl Bounce {
@@ -437,7 +440,11 @@ impl Element for ListBounce {
             }
             let mut delta = event.delta.pixel_delta(window.line_height());
             let mut state = state.borrow_mut();
-            state.ongoing_scroll.filter(&mut delta, event.touch_phase);
+            let now = cx.background_executor().now();
+            match state.gesture.axis(event, delta, now) {
+                Axis::Horizontal => delta.y = px(0.),
+                Axis::Vertical => delta.x = px(0.),
+            }
             let max = list.max_offset_for_scrollbar().y;
             if max <= px(0.) {
                 state.reset();
@@ -466,7 +473,6 @@ impl Element for ListBounce {
                 scroll(f32::from(delta.y));
                 displaced
             } else {
-                let now = cx.background_executor().now();
                 state.packet(f32::from(delta.y), event.touch_phase, height, now, scroll)
             };
             let scrolled = list.scroll_px_offset_for_scrollbar() != before;
@@ -476,5 +482,71 @@ impl Element for ListBounce {
                 cx.notify(view);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{
+        Context, ListAlignment, Render, TestAppContext, VisualTestContext, div, list, prelude::*,
+        size,
+    };
+
+    use super::*;
+
+    struct Rows {
+        list: ListState,
+        bounce: Rc<RefCell<Bounce>>,
+    }
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let row = |_, _: &mut Window, _: &mut App| div().h(px(30.)).w_full().into_any_element();
+            let rows = list(self.list.clone(), row).size_full();
+            let rows = ListBounce::new("rows", self.bounce.clone(), self.list.clone(), rows);
+            div().size_full().child(rows)
+        }
+    }
+
+    /// How far down a list of rows the trackpad packets scroll it.
+    fn scrolled(packets: &[(f32, f32, TouchPhase)], cx: &mut TestAppContext) -> f32 {
+        let list = ListState::new(100, ListAlignment::Top, px(100.)).measure_all();
+        let rows = Rows {
+            list: list.clone(),
+            bounce: Rc::default(),
+        };
+        let window = cx.open_window(size(px(300.), px(400.)), |_, _| rows);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        for (x, y, touch_phase) in packets {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(100.), px(100.)),
+                delta: ScrollDelta::Pixels(point(px(*x), px(*y))),
+                touch_phase: *touch_phase,
+                ..ScrollEvent::default()
+            });
+        }
+        -f32::from(list.scroll_px_offset_for_scrollbar().y)
+    }
+
+    /// A swipe as macOS reports it: fingers down, travel, fingers up.
+    fn swipe(travel: impl IntoIterator<Item = (f32, f32)>) -> Vec<(f32, f32, TouchPhase)> {
+        let mut packets = vec![(0., 0., TouchPhase::Started)];
+        let mut phase = TouchPhase::Started;
+        for (x, y) in travel {
+            packets.push((x, y, phase));
+            phase = TouchPhase::Moved;
+        }
+        packets.push((0., 0., TouchPhase::Ended));
+        packets
+    }
+
+    #[gpui::test]
+    fn a_slow_swipe_that_starts_with_drift_still_scrolls(cx: &mut TestAppContext) {
+        let straight = swipe([(0., -1.); 40]);
+        assert_eq!(scrolled(&straight, cx), 40.);
+        let drifting = swipe([(-1., 0.)].into_iter().chain([(0., -1.); 40]));
+        let offset = scrolled(&drifting, cx);
+        assert!((38. ..=40.).contains(&offset), "{offset}");
     }
 }

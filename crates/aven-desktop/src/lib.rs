@@ -40,6 +40,7 @@ mod dialogs;
 mod display;
 mod draft;
 mod empty;
+mod gesture;
 pub mod hotkey;
 mod images;
 mod input;
