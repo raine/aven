@@ -237,11 +237,15 @@ agent:
 
     ok(env.aven_config(["project", "create", "App"]));
     ok(env.aven_config(["label", "create", "Bug"]));
-    let task_ref = extract_ref(&ok(env.aven_config([
-        "add",
-        "in slack-agent, we need to fix dispatch",
-        "--natural",
-    ])));
+    let repo = env.git_root("webshop");
+    let task_ref = extract_ref(&ok(env.aven_config_in(
+        &repo,
+        [
+            "add",
+            "in slack-agent, we need to fix dispatch",
+            "--natural",
+        ],
+    )));
 
     let shown = ok(env.aven_config(["show", &task_ref, "--full"]));
     contains_all(&shown, &["title=\"fix slack dispatch\"", "priority=none"]);
@@ -251,7 +255,7 @@ agent:
         &[
             "Input=in slack-agent, we need to fix dispatch",
             "Priorities=none, low, medium, high, urgent",
-            "Inferred=aven",
+            "Inferred=webshop",
             "Projects:\n- app (App)",
             "Labels:\n- bug",
         ],
@@ -358,15 +362,19 @@ agent:
 
     ok(env.aven_config(["workspace", "create", "client"]));
     let client_workspace_id = workspace_id(&db, "client");
-    let out = ok(env.aven_config([
-        "internal",
-        "natural-add",
-        "--workspace-id",
-        &client_workspace_id,
-        "--input",
-        "make this undoable",
-        "--tui-undo",
-    ]));
+    let repo = env.git_root("webshop");
+    let out = ok(env.aven_config_in(
+        &repo,
+        [
+            "internal",
+            "natural-add",
+            "--workspace-id",
+            &client_workspace_id,
+            "--input",
+            "make this undoable",
+            "--tui-undo",
+        ],
+    ));
     let task_ref = extract_ref(&out);
 
     let created = ok(env.aven_config(["--workspace", "client", "show", &task_ref, "--full"]));

@@ -3674,7 +3674,7 @@ mod tests {
             metadata: Vec::new(),
             title: title.to_string(),
             description: String::new(),
-            project: None,
+            project: Some("app".to_string()),
             status: Some("todo".to_string()),
             priority: "none".to_string(),
             source: TaskSource::Unknown,

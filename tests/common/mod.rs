@@ -94,6 +94,32 @@ sync:
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        self.config_command()
+            .args(args)
+            .output()
+            .expect("run aven with config")
+    }
+
+    pub fn aven_config_in<I, S>(&self, cwd: &Path, args: I) -> Output
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.config_command()
+            .current_dir(cwd)
+            .args(args)
+            .output()
+            .expect("run aven with config in cwd")
+    }
+
+    /// Creates a directory that project inference sees as a git root.
+    pub fn git_root(&self, name: &str) -> PathBuf {
+        let root = self.path(name);
+        std::fs::create_dir_all(root.join(".git")).expect("create git root");
+        root
+    }
+
+    fn config_command(&self) -> Command {
         let mut command = command();
         self.configure_command(&mut command);
         command
@@ -101,7 +127,7 @@ sync:
             .env_remove("AVEN_DEV_DB")
             .env_remove("AVEN_DB")
             .env_remove("AVEN_SYNC_SERVER");
-        command.args(args).output().expect("run aven with config")
+        command
     }
 
     pub fn aven_config_env<I, S, E, K, V>(&self, args: I, envs: E) -> Output
