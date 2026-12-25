@@ -724,6 +724,7 @@ async fn cli_sets_up_pairs_and_syncs_two_installations() {
 mod automatic;
 mod conflicts;
 mod devices;
+mod queued_repair;
 mod reset;
 mod setup_resume;
 

@@ -488,3 +488,85 @@ async fn cli_forged_setup_refusals_keep_committed_claim_recoverable() {
 
     wrong_task.abort();
 }
+
+/// Cleared times that sync rejects, queued by an earlier version before and
+/// during an interrupted setup, block neither its resumption nor later sync,
+/// nor a new setup after a reset.
+#[tokio::test]
+async fn rejected_edits_around_an_interrupted_setup_do_not_block_sync() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let hosted = Hosted::new(root, FAIL_UPLOADS).await;
+    let _server = hosted.start().await;
+    let a = Installation::new(root, "a");
+    a.ok(&["add", "Daily", "--project", "app", "--repeat", "daily"])
+        .await;
+    let database = Database::open(&a.db()).await.unwrap();
+    let pool = aven_core::test_support::pool(&database);
+    let series: String = sqlx::query_scalar("SELECT 'RCR-' || id FROM recurrence_series")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let clear_as_before = async || {
+        for time in ["09:00", "none"] {
+            a.ok(&["recur", "edit", &series, "--repeat-at", time]).await;
+        }
+        let edits = sqlx::query(
+            "UPDATE changes SET payload = json_set(payload, '$.fields[0][1]', '')
+             WHERE server_seq IS NULL AND op_type = 'update_recurrence_template'
+               AND json_extract(payload, '$.fields[0][1]') = '00:00:00'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(edits.rows_affected(), 1);
+        sqlx::query("UPDATE recurrence_series SET available_local_time = ''")
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    let empty_edits = async |database: &Database| -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM changes WHERE op_type = 'update_recurrence_template'
+             AND json_extract(payload, '$.fields[0][1]') = ''",
+        )
+        .fetch_one(&aven_core::test_support::pool(database))
+        .await
+        .unwrap()
+    };
+
+    clear_as_before().await;
+    failure(
+        &a.run_with_input(&["sync", "setup", "--yes"], &hosted.setup)
+            .await,
+    );
+    assert_eq!(status(&a).await["state"], "setup-incomplete");
+    clear_as_before().await;
+    assert_eq!(empty_edits(&database).await, 2);
+
+    hosted.mode(RELAY);
+    success(&a.run(&["sync", "setup"]).await, &["sync", "setup"]);
+    a.ok(&["sync"]).await;
+    // The published edit keeps its bytes; the one queued after it is repaired.
+    assert_eq!(empty_edits(&database).await, 1);
+    let unsent: i64 = sqlx::query_scalar("SELECT count(*) FROM changes WHERE server_seq IS NULL")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(unsent, 0);
+    assert_eq!(joined_titles(root, &a).await, ["Daily"]);
+
+    clear_as_before().await;
+    a.ok(&["sync", "reset", "--yes"]).await;
+    let again = tempfile::tempdir().unwrap();
+    sqlx::query("VACUUM INTO ?")
+        .bind(again.path().join("a.sqlite").display().to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let pair = super::pair(again.path()).await;
+    super::converge(&[&pair.a, &pair.b]).await;
+    assert_eq!(titles(&pair.b).await, ["Daily"]);
+    let joined = Database::open(&pair.b.db()).await.unwrap();
+    assert_eq!(empty_edits(&joined).await, 2);
+}
