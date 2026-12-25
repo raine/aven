@@ -1,6 +1,8 @@
 //! Work on more than one field or task at a time: marks, epics, recurring
 //! series, review and conflicts. Data rules stay in the host; this module only
 //! decides what to ask and shows what came back.
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
 
@@ -18,12 +20,14 @@ use gpui::{
 
 use crate::actions::*;
 use crate::adapter::{
-    Bulk, Child, ChildGroup, Command, Detail, EpicProgress, SeriesRow, TaskRow, capitalised,
+    Bulk, Child, ChildGroup, Command, Detail, EpicProgress, NavEntry, SeriesRow, TaskRow,
+    capitalised,
 };
 use crate::dialogs::Dialog;
 use crate::draft::Draft;
 use crate::input::{Editor, EditorEvent, Mode};
 use crate::kit::*;
+use crate::lazy_row::LazyRow;
 use crate::markdown;
 use crate::overlays::{Entry, Mark, MenuOptions};
 use crate::session::{ALL_CLEAR_DURATION, RING_DURATION, Review};
@@ -36,6 +40,7 @@ pub(crate) const SERIES_ROW_HEIGHT: f32 = 34.;
 pub(crate) const SERIES_HEAD_HEIGHT: f32 = 26.;
 pub(crate) const LIFECYCLE_HEIGHT: f32 = 40.;
 pub(crate) const ALL_CLEAR_HEIGHT: f32 = 96.;
+const BULK_ROW_HEIGHT: f32 = 24.;
 const RING_SIZE: f32 = 16.;
 const RING_RADIUS: f32 = 6.2;
 const RING_WIDTH: f32 = 2.;
@@ -116,14 +121,59 @@ fn state_color(state: RecurrenceSeriesState, t: &Theme) -> Hsla {
 }
 
 /// What several tasks have in one field: their value, or how many there are.
-fn mixed(rows: &[TaskRow], value: impl Fn(&TaskRow) -> String) -> String {
-    let mut values: Vec<String> = rows.iter().map(value).collect();
-    values.sort();
-    values.dedup();
-    match values.as_slice() {
-        [one] => one.clone(),
-        many => format!("{} different", many.len()),
+fn mixed<'a>(rows: &[&'a TaskRow], value: impl Fn(&'a TaskRow) -> Cow<'a, str>) -> String {
+    let values: BTreeSet<Cow<str>> = rows.iter().map(|row| value(row)).collect();
+    match values.first() {
+        Some(one) if values.len() == 1 => one.to_string(),
+        _ => format!("{} different", values.len()),
     }
+}
+
+fn project_name<'a>(projects: &'a [NavEntry], row: &'a TaskRow) -> &'a str {
+    let found = projects
+        .iter()
+        .find(|project| project.prefix == row.project);
+    found.map_or(&row.project, |project| &project.name)
+}
+
+fn labels_text(row: &TaskRow) -> Cow<'_, str> {
+    match row.labels.as_slice() {
+        [] => "None".into(),
+        [one] => one.into(),
+        many => many.join(", ").into(),
+    }
+}
+
+fn due_text(row: &TaskRow) -> Cow<'_, str> {
+    if row.due.is_empty() {
+        "None".into()
+    } else {
+        (&row.due).into()
+    }
+}
+
+/// A marked task in the panel that lists them.
+fn bulk_row(row: &TaskRow, t: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .w_full()
+        .h(px(BULK_ROW_HEIGHT))
+        .text_color(t.body)
+        // The height is fixed, so a title with line breaks has to fit one line.
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child(row.title.replace('\n', " ")),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_color(t.faint)
+                .child(row.reference.clone()),
+        )
 }
 
 /// The epic's three parts as segments, `wide` filling its line.
@@ -921,39 +971,25 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = theme(cx);
-        let rows: Vec<TaskRow> = self
-            .session
-            .bulk_targets()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|id| self.session.snapshot.row(id).cloned())
-            .collect();
+        let marked = self.session.bulk_rows().unwrap_or_default();
+        let tasks = &self.session.snapshot.tasks;
+        let rows: Vec<&TaskRow> = marked.iter().map(|ix| &tasks[*ix]).collect();
         let count = if rows.len() == 1 {
             "1 task".to_string()
         } else {
             format!("{} tasks", rows.len())
         };
-        let project = |row: &TaskRow| {
-            let projects = &self.session.snapshot.projects;
-            let found = projects
-                .iter()
-                .find(|project| project.prefix == row.project);
-            found.map_or_else(|| row.project.clone(), |project| project.name.clone())
-        };
-        let labels = |row: &TaskRow| {
-            if row.labels.is_empty() {
-                "None".to_string()
-            } else {
-                row.labels.join(", ")
-            }
-        };
-        let due = |row: &TaskRow| {
-            if row.due.is_empty() {
-                "None".to_string()
-            } else {
-                row.due.clone()
-            }
-        };
+        let projects = &self.session.snapshot.projects;
+        let project = |row| Cow::from(project_name(projects, row));
+        let root = cx.entity();
+        let lines = marked.iter().map(|&ix| {
+            let root = root.clone();
+            LazyRow::new(px(BULK_ROW_HEIGHT), move |_, cx| {
+                let t = theme(cx);
+                bulk_row(&root.read(cx).session.snapshot.tasks[ix], &t).into_any_element()
+            })
+            .clipped()
+        });
         let action = |id: &'static str, label: &'static str, t: &Theme| {
             line_btn(id, label, t)
                 .relative()
@@ -1012,17 +1048,17 @@ impl Root {
                     .pb(px(40.))
                     .child(fact(
                         "Status",
-                        mixed(&rows, |row| status_name(row.status).to_string()),
+                        mixed(&rows, |row| status_name(row.status).into()),
                         &t,
                     ))
                     .child(fact(
                         "Priority",
-                        mixed(&rows, |row| priority_name(row.priority).to_string()),
+                        mixed(&rows, |row| priority_name(row.priority).into()),
                         &t,
                     ))
                     .child(fact("Project", mixed(&rows, project), &t))
-                    .child(fact("Due", mixed(&rows, due), &t))
-                    .child(fact("Labels", mixed(&rows, labels), &t))
+                    .child(fact("Due", mixed(&rows, due_text), &t))
+                    .child(fact("Labels", mixed(&rows, labels_text), &t))
                     .child(sub_head(format!("Apply to {count}"), &t))
                     .child(
                         div()
@@ -1079,21 +1115,7 @@ impl Root {
                             ))),
                     )
                     .child(sub_head("Tasks", &t))
-                    .children(rows.iter().map(|row| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .min_h(px(24.))
-                            .text_color(t.body)
-                            .child(div().min_w_0().truncate().child(row.title.clone()))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_color(t.faint)
-                                    .child(row.reference.clone()),
-                            )
-                    })),
+                    .children(lines),
             )
     }
 

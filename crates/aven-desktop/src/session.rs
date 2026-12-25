@@ -589,6 +589,13 @@ impl Session {
     /// Tasks a write goes to instead of the selection, in display order. A task
     /// opened on its own takes writes for itself.
     pub fn bulk_targets(&self) -> Option<Vec<TaskId>> {
+        let tasks = &self.snapshot.tasks;
+        let rows = self.bulk_rows()?;
+        Some(rows.into_iter().map(|ix| tasks[ix].id.clone()).collect())
+    }
+
+    /// Where the tasks of [`Self::bulk_targets`] are in the snapshot.
+    pub fn bulk_rows(&self) -> Option<Vec<usize>> {
         if self.marks.is_empty()
             || self.peek.is_some()
             || self.expanded
@@ -598,17 +605,19 @@ impl Session {
             return None;
         }
         Some(
-            order(&self.snapshot)
-                .into_iter()
-                .filter(|id| self.marks.contains(id))
+            self.snapshot
+                .ordered()
+                .filter(|ix| self.marks.contains(&self.snapshot.tasks[*ix].id))
                 .collect(),
         )
     }
 
     /// Whether the details panel speaks for the marks.
     pub fn bulk_panel(&self) -> bool {
-        self.bulk_targets()
-            .is_some_and(|ids| ids.len() > 1 || ids.first() != self.selected.as_ref())
+        self.bulk_rows().is_some_and(|rows| {
+            let first = rows.first().map(|ix| &self.snapshot.tasks[*ix].id);
+            rows.len() > 1 || first != self.selected.as_ref()
+        })
     }
 
     /// Writes to the marked tasks, naming them so that a list that changed on

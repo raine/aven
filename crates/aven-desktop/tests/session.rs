@@ -857,6 +857,18 @@ async fn marks_only_survive_for_listed_rows_and_bulk_takes_exactly_them() {
     expected.sort();
     assert_eq!(targets, expected);
 
+    // Targets follow the order on screen, not the order they were marked in.
+    let shown: Vec<_> = (snapshot.ordered())
+        .map(|ix| snapshot.tasks[ix].id.clone())
+        .filter(|id| expected.contains(id))
+        .collect();
+    assert_eq!(h.session.bulk_targets(), Some(shown.clone()));
+    let rows = h.session.bulk_rows().unwrap();
+    let ids: Vec<_> = (rows.iter())
+        .map(|ix| snapshot.tasks[*ix].id.clone())
+        .collect();
+    assert_eq!(ids, shown);
+
     let mut smaller = snapshot.clone();
     smaller.tasks.retain(|task| task.id != two);
     for group in &mut smaller.groups {

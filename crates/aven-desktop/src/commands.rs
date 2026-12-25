@@ -126,11 +126,9 @@ impl Root {
 
     /// The rows of the marks that take the next write, if any do.
     pub(crate) fn marked_rows(&self) -> Vec<TaskRow> {
-        let targets = self.session.bulk_targets().unwrap_or_default();
-        let rows = targets
-            .iter()
-            .filter_map(|id| self.session.snapshot.row(id));
-        rows.cloned().collect()
+        let rows = self.session.bulk_rows().unwrap_or_default();
+        let tasks = &self.session.snapshot.tasks;
+        rows.into_iter().map(|ix| tasks[ix].clone()).collect()
     }
 
     fn target_row(&self) -> Option<TaskRow> {
