@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use accesskit::Role;
 use aven_core::choices::{TaskPriority, TaskStatus};
+use aven_core::ids::TaskId;
 use chrono::NaiveDate;
 use gpui::{
     Action, Animation, AnimationExt, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight,
@@ -60,6 +61,8 @@ pub struct Entry {
     pub group: u8,
     /// Shown under the list while the entry is highlighted.
     pub note: Option<String>,
+    /// The task it stands for, since several can share a label.
+    task: Option<TaskId>,
     /// Picking it swaps the list for the menu's calendar.
     calendar: bool,
     key: Option<char>,
@@ -82,6 +85,7 @@ impl Entry {
             danger: false,
             group: 0,
             note: None,
+            task: None,
             calendar: false,
             key: None,
             run: Some(Rc::new(run)),
@@ -141,6 +145,11 @@ impl Entry {
 
     pub fn note(mut self, note: Option<String>) -> Self {
         self.note = note;
+        self
+    }
+
+    pub fn task(mut self, task: TaskId) -> Self {
+        self.task = Some(task);
         self
     }
 
@@ -239,6 +248,11 @@ enum Shown {
     Item(usize),
     Create,
     Read,
+}
+
+fn task_checked(entries: &[Entry], task: &TaskId) -> bool {
+    let mut entries = entries.iter();
+    entries.any(|entry| entry.checked && entry.task.as_ref() == Some(task))
 }
 
 /// What one typed text leaves of a menu.
@@ -572,6 +586,12 @@ impl Root {
             .filter(|entry| entry.checked)
             .map(|entry| entry.label.clone())
             .collect()
+    }
+
+    /// Whether the open menu has `task` checked, for a pick to act on.
+    pub(crate) fn menu_checked_task(&self, task: &TaskId) -> bool {
+        let menu = self.menu.as_ref();
+        menu.is_some_and(|menu| task_checked(&menu.entries, task))
     }
 
     fn pick(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1450,7 +1470,8 @@ mod tests {
     use gpui::{Bounds, point, size};
 
     use super::{
-        Closeness, Entry, Lines, MENU_PADDING, Shown, closeness, px, revealed_offset, shortest_span,
+        Closeness, Entry, Lines, MENU_PADDING, Shown, TaskId, closeness, px, revealed_offset,
+        shortest_span, task_checked,
     };
 
     #[test]
@@ -1520,6 +1541,15 @@ mod tests {
             assert_eq!(row.top() + offset, view.top() + px(2.));
             assert_eq!(row.bottom() + offset, view.bottom() - px(2.));
         }
+    }
+
+    #[test]
+    fn tasks_that_share_a_title_are_checked_apart() {
+        let (first, second) = (TaskId::new(), TaskId::new());
+        let entry = |task: &TaskId| Entry::new("Same", |_, _, _| {}).task(task.clone());
+        let entries = [entry(&first), entry(&second).checked(true)];
+        assert!(!task_checked(&entries, &first));
+        assert!(task_checked(&entries, &second));
     }
 
     #[test]

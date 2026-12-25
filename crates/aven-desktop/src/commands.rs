@@ -619,9 +619,8 @@ impl Root {
             })
             .map(|task| {
                 let (from, to) = (id.clone(), task.id.clone());
-                let title = task.title.clone();
                 Entry::new(task.title.clone(), move |root, _, _| {
-                    let command = if root.menu_checked().contains(&title) {
+                    let command = if root.menu_checked_task(&to) {
                         Command::AddBlocker(from.clone(), to.clone())
                     } else {
                         Command::RemoveBlocker(from.clone(), to.clone())
@@ -633,6 +632,7 @@ impl Root {
                 } else {
                     task.reference.clone()
                 })
+                .task(task.id.clone())
                 .mark(Mark::Status(task.status))
                 .checked(linked(&task.id))
                 .off(cycle(&task.id))
@@ -686,10 +686,9 @@ impl Root {
             .filter(|task| task.id != id)
             .map(|task| {
                 let (from, to) = (id.clone(), task.id.clone());
-                let title = task.title.clone();
                 let linked = detail.related.iter().any(|link| link.id == task.id);
                 Entry::new(task.title.clone(), move |root, _, _| {
-                    let command = if root.menu_checked().contains(&title) {
+                    let command = if root.menu_checked_task(&to) {
                         Command::AddRelated(from.clone(), to.clone())
                     } else {
                         Command::RemoveRelated(from.clone(), to.clone())
@@ -697,6 +696,7 @@ impl Root {
                     root.session.write(command);
                 })
                 .hint(task.reference.clone())
+                .task(task.id.clone())
                 .mark(Mark::Status(task.status))
                 .checked(linked)
             })
