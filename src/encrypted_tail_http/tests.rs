@@ -3021,6 +3021,28 @@ async fn snapshot_note_keeps_source_edit_between_capture_and_adoption() {
     assert_snapshot_note_edits_converge(true).await;
 }
 
+/// Hosts run a round every interval. One that finds nothing must not look like
+/// a change to a process that watches for commits, and one that brings
+/// something in must.
+#[tokio::test]
+async fn an_idle_round_commits_nothing() {
+    let f = fixture().await;
+    converge(&f).await;
+    let client = Client::new(&f.origin).unwrap();
+    f.peer.watch_commits().await.unwrap();
+    let before = f.peer.commit_version().await.unwrap();
+    assert!(before.is_some());
+    drain(&client, &f.peer_store, &f.peer).await;
+    assert_eq!(f.peer.commit_version().await.unwrap(), before);
+
+    let workspace = f.seed.list_workspaces().await.unwrap().remove(0);
+    let created = f.seed.create_task(&workspace, draft("arriving")).await;
+    created.unwrap();
+    drain(&client, &f.seed_store, &f.seed).await;
+    drain(&client, &f.peer_store, &f.peer).await;
+    assert_ne!(f.peer.commit_version().await.unwrap(), before);
+}
+
 #[tokio::test]
 async fn drain_reuses_protected_tail_snapshot() {
     let f = fixture().await;
