@@ -18,12 +18,14 @@ use super::{
     TaskSort,
 };
 
-struct TaskListRead {
-    filters: TaskFilters,
-    mode: TaskQueryMode,
-    sort: TaskSort,
-    direction: SortDirection,
-    limit: Option<usize>,
+/// Which tasks a list holds and in what order.
+#[derive(Debug, Clone)]
+pub struct TaskListRead {
+    pub filters: TaskFilters,
+    pub mode: TaskQueryMode,
+    pub sort: TaskSort,
+    pub direction: SortDirection,
+    pub limit: Option<usize>,
 }
 
 pub async fn list_task_items_in_workspace(
@@ -153,18 +155,37 @@ pub async fn list_task_summary_items_in_workspace(
     limit: Option<usize>,
 ) -> Result<Vec<TaskListItem>> {
     let display_refs = DisplayRefContext::for_workspace(conn, workspace_id).await?;
+    let read = TaskListRead {
+        filters,
+        mode,
+        sort,
+        direction,
+        limit,
+    };
+    read_task_summary_items(conn, workspace_id, read, &display_refs).await
+}
+
+pub async fn read_task_summary_items(
+    conn: &mut SqliteConnection,
+    workspace_id: &WorkspaceId,
+    read: TaskListRead,
+    display_refs: &DisplayRefContext,
+) -> Result<Vec<TaskListItem>> {
+    query_task_items(conn, workspace_id, display_refs, read, TaskHydration::List).await
+}
+
+pub async fn read_task_items(
+    conn: &mut SqliteConnection,
+    workspace_id: &WorkspaceId,
+    read: TaskListRead,
+    display_refs: &DisplayRefContext,
+) -> Result<Vec<TaskListItem>> {
     query_task_items(
         conn,
         workspace_id,
-        &display_refs,
-        TaskListRead {
-            filters,
-            mode,
-            sort,
-            direction,
-            limit,
-        },
-        TaskHydration::List,
+        display_refs,
+        read,
+        TaskHydration::Detail,
     )
     .await
 }

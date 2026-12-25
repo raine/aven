@@ -171,6 +171,30 @@ async fn create_selected_task_with_stale_queue_activity(
     (task_id, selected)
 }
 
+#[tokio::test]
+async fn a_refresh_loads_display_refs_once_in_every_view() {
+    let mut store = test_store().await;
+    let (task_id, _) = create_selected_task(&mut store, "Selected").await;
+    create_selected_task(&mut store, "Other").await;
+    for query in [
+        TaskQuery::Queue,
+        TaskQuery::Conflicts,
+        TaskQuery::Recurring,
+        TaskQuery::RecentActions,
+    ] {
+        store.view_state.set_query(query);
+        let loaded = aven_core::refs::display_ref_loads();
+        store.refresh(Some(&task_id)).await.unwrap();
+        assert_eq!(
+            aven_core::refs::display_ref_loads() - loaded,
+            1,
+            "{query:?}"
+        );
+    }
+    let undo = store.latest_undo.clone().unwrap();
+    assert_eq!(undo.phrase, "task creation");
+}
+
 async fn pending_change_count(pool: &sqlx::SqlitePool) -> i64 {
     let mut conn = pool.acquire().await.unwrap();
     sqlx::query_scalar("SELECT count(*) FROM changes WHERE server_seq IS NULL")

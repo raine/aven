@@ -26,6 +26,7 @@ use aven_core::queue::{
     triage_review_current,
 };
 use aven_core::recurrence::{RecurrenceDuePolicy, RecurrenceProjectionState, RecurrenceSeriesId};
+use aven_core::refs::DisplayRefContext;
 use aven_core::sync::client::engine::{LocalPhase, local_phase};
 use aven_core::sync::client::keys::ProtectedStorage;
 use aven_host::attachments::preview::{cached_preview_path, load_preview_png};
@@ -1073,16 +1074,26 @@ impl Actor {
 
     /// An epic's children by id, without those that cannot be read. One bad
     /// child fails a batch, so a failed batch is read again child by child.
-    async fn child_items(&self, item: &TaskListItem) -> HashMap<TaskId, TaskListItem> {
+    async fn child_items(
+        &self,
+        item: &TaskListItem,
+        display_refs: &DisplayRefContext,
+    ) -> HashMap<TaskId, TaskListItem> {
         let ids: Vec<TaskId> = (item.epic_children.iter())
             .map(|link| link.task_id.clone())
             .collect();
-        let items = match self.store.load_task_items(&ids).await {
+        if ids.is_empty() {
+            return HashMap::new();
+        }
+        let store = &self.store;
+        let batch = store.load_task_items_with_display_refs(&ids, display_refs);
+        let items = match batch.await {
             Ok(items) => items,
             Err(_) => {
                 let mut items = Vec::new();
                 for id in &ids {
-                    items.extend(self.store.load_task_item(id).await.ok().flatten());
+                    let child = store.load_task_item_with_display_refs(id, display_refs);
+                    items.extend(child.await.ok().flatten());
                 }
                 items
             }
@@ -1095,9 +1106,9 @@ impl Actor {
 
     /// An epic's children with what `kidRow` says about each. A child that
     /// cannot be read stays out of the section until the next load.
-    async fn children(&self, item: &TaskListItem) -> Vec<Child> {
+    async fn children(&self, item: &TaskListItem, display_refs: &DisplayRefContext) -> Vec<Child> {
         let today = Local::now().date_naive();
-        let items = self.child_items(item).await;
+        let items = self.child_items(item, display_refs).await;
         let mut children = Vec::new();
         for link in &item.epic_children {
             let Some(child) = items.get(&link.task_id) else {
@@ -1454,11 +1465,19 @@ impl Actor {
     }
 
     async fn send_detail(&mut self, id: &TaskId) {
-        match self.store.load_task_item(id).await {
-            Ok(Some(item)) => {
+        let read = async {
+            let display_refs = self.store.detail_display_refs().await?;
+            let item = self
+                .store
+                .load_task_item_with_display_refs(id, &display_refs)
+                .await?;
+            Ok::<_, anyhow::Error>(item.map(|item| (item, display_refs)))
+        };
+        match read.await {
+            Ok(Some((item, display_refs))) => {
                 let images = self.images(&item).await;
                 let mut detail = detail_with(&item, Local::now(), images);
-                detail.children = self.children(&item).await;
+                detail.children = self.children(&item, &display_refs).await;
                 // Conflicts on a recurring task can sit on its series.
                 detail.conflicts = self
                     .store
@@ -4450,7 +4469,9 @@ mod tests {
             .collect();
         assert_eq!(linked.len(), 4);
 
+        let loaded = aven_core::refs::display_ref_loads();
         run(&mut actor, Command::Peek(epic.clone())).await;
+        assert_eq!(aven_core::refs::display_ref_loads() - loaded, 1);
         let children = detail_in(bodies(&mut replies)).children;
         let shown: Vec<TaskId> = (children.iter())
             .map(|child| child.link.id.clone())

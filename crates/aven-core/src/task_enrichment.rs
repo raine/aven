@@ -121,7 +121,13 @@ async fn load_task_enrichment_with_detail(
         attachments::live_attachment_counts_for_tasks(conn, workspace_id, task_ids).await?
     };
     let activity_by_task = if include_activity {
-        crate::query::task_activity_for_tasks_in_workspace(conn, workspace_id, task_ids).await?
+        crate::query::task_activity_for_tasks_in_workspace(
+            conn,
+            workspace_id,
+            task_ids,
+            display_refs,
+        )
+        .await?
     } else {
         HashMap::new()
     };

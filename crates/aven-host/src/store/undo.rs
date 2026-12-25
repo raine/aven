@@ -70,13 +70,14 @@ impl TuiStore {
 pub(super) async fn latest_undo_presentation(
     database: &aven_core::db::Database,
     workspace_id: &crate::ids::WorkspaceId,
+    display_refs: &aven_core::refs::DisplayRefContext,
 ) -> Result<Option<UndoPresentation>> {
     let Some(presentation) = database.latest_tui_undo_presentation(workspace_id).await? else {
         return Ok(None);
     };
     let task_count = presentation.task_ids.len();
     let display_refs = database
-        .display_refs_for_task_ids(workspace_id, &presentation.task_ids)
+        .display_refs_for_task_ids(workspace_id, &presentation.task_ids, display_refs)
         .await?;
     let phrase = if presentation.operation_phrase() == "task creation" {
         presentation.operation_phrase().to_string()

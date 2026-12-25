@@ -106,8 +106,8 @@ pub async fn list_recent_actions_in_workspace(
     conn: &mut SqliteConnection,
     workspace_id: &WorkspaceId,
     project_scope: Option<&str>,
+    display_refs: &DisplayRefContext,
 ) -> Result<Vec<RecentActionItem>> {
-    let display_refs = DisplayRefContext::for_workspace(conn, workspace_id).await?;
     let series_refs = super::recurrence::SeriesRefContext::load(conn, workspace_id).await?;
 
     let rows = sqlx::query(
@@ -181,7 +181,7 @@ pub async fn list_recent_actions_in_workspace(
     .await?;
 
     rows.into_iter()
-        .map(|row| action_from_row(row, workspace_id, &display_refs, &series_refs))
+        .map(|row| action_from_row(row, workspace_id, display_refs, &series_refs))
         .collect()
 }
 
@@ -189,12 +189,12 @@ pub(crate) async fn task_activity_for_tasks_in_workspace(
     conn: &mut SqliteConnection,
     workspace_id: &WorkspaceId,
     task_ids: &[TaskId],
+    display_refs: &DisplayRefContext,
 ) -> Result<HashMap<TaskId, Vec<RecentActionItem>>> {
     let mut activity_by_task = HashMap::new();
     if task_ids.is_empty() {
         return Ok(activity_by_task);
     }
-    let display_refs = DisplayRefContext::for_workspace(conn, workspace_id).await?;
     let series_refs = super::recurrence::SeriesRefContext::load(conn, workspace_id).await?;
 
     for chunk in task_ids.chunks(SQLITE_BIND_CHUNK_SIZE) {
@@ -325,7 +325,7 @@ pub(crate) async fn task_activity_for_tasks_in_workspace(
         );
 
         for row in query.build().fetch_all(&mut *conn).await? {
-            let action = action_from_row(row, workspace_id, &display_refs, &series_refs)?;
+            let action = action_from_row(row, workspace_id, display_refs, &series_refs)?;
             let task_id = action.entity_id.parse()?;
             activity_by_task
                 .entry(task_id)
@@ -910,9 +910,13 @@ mod tests {
         .await
         .unwrap();
 
-        let actions = list_recent_actions_in_workspace(&mut conn, &workspace.id, None)
+        let display_refs = DisplayRefContext::for_workspace(&mut conn, &workspace.id)
             .await
             .unwrap();
+        let actions =
+            list_recent_actions_in_workspace(&mut conn, &workspace.id, None, &display_refs)
+                .await
+                .unwrap();
 
         assert_eq!(actions.len(), RECENT_ACTION_LIMIT as usize);
         assert!(
@@ -1076,10 +1080,14 @@ mod tests {
         .await
         .unwrap();
 
+        let display_refs = DisplayRefContext::for_workspace(&mut conn, &workspace.id)
+            .await
+            .unwrap();
         let activity = task_activity_for_tasks_in_workspace(
             &mut conn,
             &workspace.id,
             &[first.task.id.clone(), second.task.id.clone()],
+            &display_refs,
         )
         .await
         .unwrap();

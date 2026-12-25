@@ -298,10 +298,14 @@ async fn recurring_series_list_statement_shapes_stay_bounded_with_history() {
     }
 
     conn.clear_cached_statements().await.unwrap();
+    let display_refs = crate::refs::DisplayRefContext::for_workspace(&mut conn, &workspace.id)
+        .await
+        .unwrap();
     let items = super::list_recurrence_series_view(
         &mut conn,
         &workspace.id,
         &crate::query::RecurrenceSeriesListQuery::default(),
+        &display_refs,
     )
     .await
     .unwrap();
@@ -776,10 +780,14 @@ async fn refs_and_recent_actions_resolve_and_group_successor_projection() {
     .fetch_one(&mut *conn)
     .await
     .unwrap();
+    let display_refs = crate::refs::DisplayRefContext::for_workspace(&mut conn, &workspace.id)
+        .await
+        .unwrap();
     let actions = super::super::recent_actions::list_recent_actions_in_workspace(
         &mut conn,
         &workspace.id,
         None,
+        &display_refs,
     )
     .await
     .unwrap();

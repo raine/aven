@@ -134,6 +134,7 @@ impl TuiProjection {
     pub(super) async fn append_recurrence_conflict_tasks(
         &mut self,
         database: &aven_core::db::Database,
+        display_refs: &aven_core::refs::DisplayRefContext,
     ) -> Result<()> {
         let project = self.scope_project().map(str::to_string);
         let conflicts = database
@@ -162,17 +163,14 @@ impl TuiProjection {
             return Ok(());
         }
         let mut items = database
-            .list_task_summary_items_from_current_projection(
+            .list_task_summary_items_with_display_refs(
                 &self.active_workspace.id,
-                crate::query::TaskFilters {
+                super::tasks_by_id(crate::query::TaskFilters {
                     task_ids: crate::query::TaskIdFilter::Only(task_ids),
                     include_deleted: true,
                     ..crate::query::TaskFilters::default()
-                },
-                crate::query::TaskQueryMode::Flat,
-                crate::query::TaskSort::Created,
-                crate::query::SortDirection::Asc,
-                None,
+                }),
+                display_refs,
             )
             .await?;
         for item in &mut items {

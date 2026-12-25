@@ -253,6 +253,7 @@ pub(crate) async fn list_recurrence_series_view(
     conn: &mut SqliteConnection,
     workspace_id: &WorkspaceId,
     query: &RecurrenceSeriesListQuery,
+    display_refs: &DisplayRefContext,
 ) -> Result<Vec<RecurrenceSeriesListItem>> {
     let mut sql = QueryBuilder::<Sqlite>::new(
         "SELECT s.workspace_id, s.id, s.title, s.description, s.project_id, s.priority,
@@ -303,13 +304,12 @@ pub(crate) async fn list_recurrence_series_view(
         .collect::<Vec<_>>();
     let refs = SeriesRefContext::load(conn, workspace_id).await?;
     let current = load_projected_occurrences(conn, workspace_id, &ids).await?;
-    let display_refs = DisplayRefContext::for_workspace(conn, workspace_id).await?;
     let current_task_ids = current
         .values()
         .filter_map(|occurrence| occurrence.task_id.clone())
         .collect::<Vec<_>>();
     let task_refs =
-        load_task_display_refs(conn, workspace_id, &current_task_ids, &display_refs).await?;
+        load_task_display_refs(conn, workspace_id, &current_task_ids, display_refs).await?;
     for occurrence in current.values() {
         let task_id = occurrence.task_id.as_ref().with_context(|| {
             format!(

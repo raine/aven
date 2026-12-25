@@ -53,6 +53,7 @@ pub(crate) use search::{
 pub(crate) use sidebar::sidebar_counts_for_scope_in_workspace;
 pub use sync_history::SyncHistoryStats;
 pub(crate) use sync_history::sync_history_stats;
+pub use tasks::TaskListRead;
 pub(crate) use tasks::{
     list_bulk_update_task_items_in_workspace, list_task_items_in_workspace,
     list_task_items_with_display_refs, list_task_items_without_activity_in_workspace,
@@ -166,8 +167,22 @@ impl Database {
         workspace_id: &WorkspaceId,
         query: RecurrenceSeriesListQuery,
     ) -> Result<Vec<RecurrenceSeriesListItem>> {
+        let display_refs = self.display_ref_context(workspace_id).await?;
+        self.list_recurrence_series_view_with_display_refs(workspace_id, query, &display_refs)
+            .await
+    }
+
+    /// Like [`Self::list_recurrence_series_view_from_current_projection`], for a
+    /// caller that makes several reads and loads the display refs once.
+    #[doc(hidden)]
+    pub async fn list_recurrence_series_view_with_display_refs(
+        &self,
+        workspace_id: &WorkspaceId,
+        query: RecurrenceSeriesListQuery,
+        display_refs: &DisplayRefContext,
+    ) -> Result<Vec<RecurrenceSeriesListItem>> {
         let mut conn = self.acquire_reader().await?;
-        recurrence::list_recurrence_series_view(&mut conn, workspace_id, &query).await
+        recurrence::list_recurrence_series_view(&mut conn, workspace_id, &query, display_refs).await
     }
 
     pub async fn list_recurrence_series_view(
@@ -435,6 +450,32 @@ impl Database {
         .await
     }
 
+    /// Like [`Self::list_task_summary_items_from_current_projection`], for a
+    /// caller that makes several reads and loads the display refs once.
+    #[doc(hidden)]
+    pub async fn list_task_summary_items_with_display_refs(
+        &self,
+        workspace_id: &WorkspaceId,
+        read: TaskListRead,
+        display_refs: &DisplayRefContext,
+    ) -> Result<Vec<TaskListItem>> {
+        let mut conn = self.acquire_reader().await?;
+        tasks::read_task_summary_items(&mut conn, workspace_id, read, display_refs).await
+    }
+
+    /// Like [`Self::list_task_items_from_current_projection`], for a caller that
+    /// makes several reads and loads the display refs once.
+    #[doc(hidden)]
+    pub async fn list_task_items_with_display_refs(
+        &self,
+        workspace_id: &WorkspaceId,
+        read: TaskListRead,
+        display_refs: &DisplayRefContext,
+    ) -> Result<Vec<TaskListItem>> {
+        let mut conn = self.acquire_reader().await?;
+        tasks::read_task_items(&mut conn, workspace_id, read, display_refs).await
+    }
+
     pub async fn sidebar_counts_for_scope(
         &self,
         workspace_id: &WorkspaceId,
@@ -477,8 +518,22 @@ impl Database {
         workspace_id: &WorkspaceId,
         project_scope: Option<&str>,
     ) -> Result<Vec<RecentActionItem>> {
+        let display_refs = self.display_ref_context(workspace_id).await?;
+        self.list_recent_actions_with_display_refs(workspace_id, project_scope, &display_refs)
+            .await
+    }
+
+    /// Like [`Self::list_recent_actions_from_current_projection`], for a caller
+    /// that makes several reads and loads the display refs once.
+    #[doc(hidden)]
+    pub async fn list_recent_actions_with_display_refs(
+        &self,
+        workspace_id: &WorkspaceId,
+        project_scope: Option<&str>,
+        display_refs: &DisplayRefContext,
+    ) -> Result<Vec<RecentActionItem>> {
         let mut conn = self.acquire_reader().await?;
-        list_recent_actions_in_workspace(&mut conn, workspace_id, project_scope).await
+        list_recent_actions_in_workspace(&mut conn, workspace_id, project_scope, display_refs).await
     }
 
     pub async fn task_activity_for_task(
@@ -487,10 +542,12 @@ impl Database {
         task_id: &TaskId,
     ) -> Result<Vec<RecentActionItem>> {
         let mut conn = self.acquire_reader().await?;
+        let display_refs = DisplayRefContext::for_workspace(&mut conn, workspace_id).await?;
         Ok(task_activity_for_tasks_in_workspace(
             &mut conn,
             workspace_id,
             std::slice::from_ref(task_id),
+            &display_refs,
         )
         .await?
         .remove(task_id)

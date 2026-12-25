@@ -1333,3 +1333,31 @@ async fn a_time_cleared_in_the_template_editor_syncs() {
     assert!(render_app_text(&mut app, 120, 30).contains("start of day"));
     assert_eq!(edit(&mut app).await, "");
 }
+
+#[tokio::test]
+async fn an_opened_finished_occurrence_shows_its_series_history_at_once() {
+    let mut app = test_app().await;
+    let (task_id, _) = add_recurring_series(&mut app, "Daily review").await;
+    let at = app
+        .store
+        .tasks
+        .iter()
+        .position(|item| item.task.id == task_id);
+    app.store.update_status(at, "done").await.unwrap();
+    app.store.show_view(TaskQuery::RecentActions).await.unwrap();
+    let action = app
+        .store
+        .recent_actions
+        .iter()
+        .position(|action| action.entity_id == task_id.as_str());
+    app.list.select_task(action);
+    app.dispatch_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        ratatui::layout::Size::new(140, 60),
+    )
+    .await
+    .unwrap();
+    assert_eq!(app.store.tasks[0].task.id, task_id);
+    let opened = render_app_text(&mut app, 140, 60);
+    assert!(opened.contains("SERIES HISTORY"), "{opened}");
+}

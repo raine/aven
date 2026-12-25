@@ -27,9 +27,9 @@ impl Database {
         &self,
         workspace_id: &WorkspaceId,
         task_ids: &[TaskId],
+        context: &DisplayRefContext,
     ) -> Result<HashMap<TaskId, String>> {
         let mut conn = self.acquire_reader().await?;
-        let context = DisplayRefContext::for_workspace(&mut conn, workspace_id).await?;
         let mut display_refs = HashMap::with_capacity(task_ids.len());
         for task_id in task_ids {
             let project_prefix: Option<String> = sqlx::query_scalar(
@@ -58,6 +58,17 @@ impl Database {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many contexts this thread has loaded. Each load reads every task id.
+#[cfg(any(test, feature = "test-support"))]
+pub fn display_ref_loads() -> usize {
+    LOADS.with(std::cell::Cell::get)
+}
+
 pub struct DisplayRefContext {
     task_ids_by_workspace: HashMap<WorkspaceId, Vec<TaskId>>,
 }
@@ -71,6 +82,8 @@ impl DisplayRefContext {
     }
 
     async fn load(conn: &mut SqliteConnection, workspace_ids: &[WorkspaceId]) -> Result<Self> {
+        #[cfg(any(test, feature = "test-support"))]
+        LOADS.with(|loads| loads.set(loads.get() + 1));
         let mut task_ids_by_workspace = HashMap::with_capacity(workspace_ids.len());
         for workspace_id in workspace_ids {
             task_ids_by_workspace.insert(workspace_id.clone(), task_ids(conn, workspace_id).await?);

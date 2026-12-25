@@ -31,6 +31,7 @@ use std::time::Instant;
 
 use anyhow::Result;
 use aven_core::db::{CoveredCommits, Database};
+use aven_core::refs::DisplayRefContext;
 
 pub use crate::query::RecentActionItem;
 pub use attachments::AttachmentWorkerContext;
@@ -62,7 +63,7 @@ pub use types::{DatabaseStatsPriorityCounts, DatabaseStatsStatusCounts};
 
 use crate::query::{
     ProjectListItem, RecurrenceSeriesDetail, RecurrenceSeriesListItem, SidebarCounts,
-    TaskItemHydration, TaskListItem,
+    TaskItemHydration, TaskListItem, TaskListRead,
 };
 use crate::workspaces::Workspace;
 use columns::ColumnBoard;
@@ -369,31 +370,53 @@ impl TuiStore {
         self.projection.clone_sentinel.clone_count.clone()
     }
 
+    /// Display refs for several detail reads, after bringing recurring tasks up
+    /// to date.
+    pub async fn detail_display_refs(&self) -> Result<DisplayRefContext> {
+        let workspace_id = &self.active_workspace.id;
+        self.database
+            .reconcile_recurrence_reports(workspace_id)
+            .await?;
+        self.database.display_ref_context(workspace_id).await
+    }
+
     pub async fn load_task_item(
         &self,
         task_id: &crate::ids::TaskId,
     ) -> Result<Option<TaskListItem>> {
-        Ok(self
-            .database
-            .list_task_items(
-                &self.active_workspace.id,
-                crate::query::TaskFilters {
-                    include_deleted: true,
-                    task_ids: crate::query::TaskIdFilter::Only(vec![task_id.clone()]),
-                    ..crate::query::TaskFilters::default()
-                },
-                crate::query::TaskQueryMode::Flat,
-                crate::query::TaskSort::Created,
-                crate::query::SortDirection::Asc,
-            )
-            .await?
-            .into_iter()
-            .next())
+        let display_refs = self.detail_display_refs().await?;
+        self.load_task_item_with_display_refs(task_id, &display_refs)
+            .await
+    }
+
+    pub async fn load_task_item_with_display_refs(
+        &self,
+        task_id: &crate::ids::TaskId,
+        display_refs: &DisplayRefContext,
+    ) -> Result<Option<TaskListItem>> {
+        let items = self.read_task_details(vec![task_id.clone()], false, display_refs);
+        Ok(items.await?.into_iter().next())
     }
 
     pub async fn load_task_items(
         &self,
         task_ids: &[crate::ids::TaskId],
+    ) -> Result<Vec<TaskListItem>> {
+        self.load_details(task_ids, None).await
+    }
+
+    pub async fn load_task_items_with_display_refs(
+        &self,
+        task_ids: &[crate::ids::TaskId],
+        display_refs: &DisplayRefContext,
+    ) -> Result<Vec<TaskListItem>> {
+        self.load_details(task_ids, Some(display_refs)).await
+    }
+
+    async fn load_details(
+        &self,
+        task_ids: &[crate::ids::TaskId],
+        display_refs: Option<&DisplayRefContext>,
     ) -> Result<Vec<TaskListItem>> {
         let requested = task_ids.iter().collect::<std::collections::BTreeSet<_>>();
         let resident = self
@@ -409,24 +432,13 @@ impl TuiStore {
             .filter(|task_id| !resident.contains_key(*task_id))
             .cloned()
             .collect::<Vec<_>>();
-        let hydrated = if missing.is_empty() {
-            Vec::new()
-        } else {
-            self.database
-                .list_task_items(
-                    &self.active_workspace.id,
-                    crate::query::TaskFilters {
-                        include_deleted: true,
-                        // Every task asked for, not one per series.
-                        expand_recurring: true,
-                        task_ids: crate::query::TaskIdFilter::Only(missing),
-                        ..crate::query::TaskFilters::default()
-                    },
-                    crate::query::TaskQueryMode::Flat,
-                    crate::query::TaskSort::Created,
-                    crate::query::SortDirection::Asc,
-                )
-                .await?
+        let hydrated = match display_refs {
+            _ if missing.is_empty() => Vec::new(),
+            Some(display_refs) => self.read_task_details(missing, true, display_refs).await?,
+            None => {
+                let display_refs = self.detail_display_refs().await?;
+                self.read_task_details(missing, true, &display_refs).await?
+            }
         };
         let hydrated = hydrated
             .into_iter()
@@ -441,6 +453,25 @@ impl TuiStore {
                     .cloned()
             })
             .collect())
+    }
+
+    /// Finished tasks of one series come back as one row that carries the
+    /// series' history, or each on its own without it if `expand_recurring`.
+    async fn read_task_details(
+        &self,
+        task_ids: Vec<crate::ids::TaskId>,
+        expand_recurring: bool,
+        display_refs: &DisplayRefContext,
+    ) -> Result<Vec<TaskListItem>> {
+        let read = tasks_by_id(crate::query::TaskFilters {
+            include_deleted: true,
+            expand_recurring,
+            task_ids: crate::query::TaskIdFilter::Only(task_ids),
+            ..crate::query::TaskFilters::default()
+        });
+        self.database
+            .list_task_items_with_display_refs(&self.active_workspace.id, read, display_refs)
+            .await
     }
 
     pub async fn task_full_report(
@@ -715,7 +746,7 @@ impl TuiStore {
     ) -> Result<TaskDetailHydration> {
         // Detail hydration fills only fields that the derived row and lane indexes do not read.
         self.projection
-            .ensure_task_details(&self.database, task_ids)
+            .ensure_task_details(&self.database, task_ids, None)
             .await
     }
 
@@ -814,15 +845,21 @@ impl TuiProjection {
                 project_scope.as_deref(),
             )
             .await?;
+        let display_refs = database.display_ref_context(&workspace_id).await?;
         self.recent_actions = database
-            .list_recent_actions_from_current_projection(&workspace_id, project_scope.as_deref())
+            .list_recent_actions_with_display_refs(
+                &workspace_id,
+                project_scope.as_deref(),
+                &display_refs,
+            )
             .await?;
         inject_refresh_failure(fail_at, RefreshFailureStage::Tasks)?;
         if self.view_state.query == TaskQuery::Recurring {
             self.recurrence_series = database
-                .list_recurrence_series_view_from_current_projection(
+                .list_recurrence_series_view_with_display_refs(
                     &workspace_id,
                     self.view_state.recurrence_query(),
+                    &display_refs,
                 )
                 .await?;
             if let Some(series_id) = recurrence_detail_id
@@ -838,26 +875,32 @@ impl TuiProjection {
             }
         } else if self.view_state.query != TaskQuery::RecentActions {
             self.tasks = database
-                .list_task_summary_items_from_current_projection(
+                .list_task_summary_items_with_display_refs(
                     &workspace_id,
-                    self.view_state.filters(),
-                    self.view_state.query_mode(),
-                    self.view_state.sort(),
-                    self.view_state.sort_direction(),
-                    None,
+                    TaskListRead {
+                        filters: self.view_state.filters(),
+                        mode: self.view_state.query_mode(),
+                        sort: self.view_state.sort(),
+                        direction: self.view_state.sort_direction(),
+                        limit: None,
+                    },
+                    &display_refs,
                 )
                 .await?
                 .into();
             if self.view_state.query == TaskQuery::Conflicts {
-                self.append_recurrence_conflict_tasks(database).await?;
+                self.append_recurrence_conflict_tasks(database, &display_refs)
+                    .await?;
             }
         }
-        self.load_epic_child_tasks(database).await?;
+        self.load_epic_child_tasks(database, &display_refs).await?;
         self.prune_expanded_epic_ids();
-        self.ensure_restored_task_detail(database, restore).await?;
+        self.ensure_restored_task_detail(database, restore, &display_refs)
+            .await?;
         self.sync_status =
             config::load_sync_status(database, app_config, &self.sync_status).await?;
-        self.latest_undo = undo::latest_undo_presentation(database, &workspace_id).await?;
+        self.latest_undo =
+            undo::latest_undo_presentation(database, &workspace_id, &display_refs).await?;
         self.rebuild_sidebar(app_config);
         self.last_refresh = Instant::now();
         Ok(fallback_scope)
@@ -867,6 +910,7 @@ impl TuiProjection {
         &mut self,
         database: &Database,
         restore: &SelectionRestore,
+        display_refs: &DisplayRefContext,
     ) -> Result<()> {
         let task_id = match restore {
             SelectionRestore::Identity(MainRowIdentity::Task(task_id))
@@ -881,7 +925,7 @@ impl TuiProjection {
         };
         if let Some(task_id) = task_id {
             let hydration = self
-                .ensure_task_details(database, std::slice::from_ref(task_id))
+                .ensure_task_details(database, std::slice::from_ref(task_id), Some(display_refs))
                 .await?;
             let stale = hydration.stale_ids().cloned().collect::<Vec<_>>();
             self.tasks.retain(|item| !stale.contains(&item.task.id));
@@ -893,6 +937,7 @@ impl TuiProjection {
         &mut self,
         database: &Database,
         task_ids: &[crate::ids::TaskId],
+        display_refs: Option<&DisplayRefContext>,
     ) -> Result<TaskDetailHydration> {
         let requested = task_ids
             .iter()
@@ -919,19 +964,23 @@ impl TuiProjection {
         let hydrated = if summaries.is_empty() {
             Vec::new()
         } else {
+            let workspace_id = &self.active_workspace.id;
+            let owned_refs;
+            let display_refs = match display_refs {
+                Some(display_refs) => display_refs,
+                None => {
+                    owned_refs = database.display_ref_context(workspace_id).await?;
+                    &owned_refs
+                }
+            };
+            let read = tasks_by_id(crate::query::TaskFilters {
+                include_deleted: true,
+                expand_recurring: true,
+                task_ids: crate::query::TaskIdFilter::Only(summaries),
+                ..crate::query::TaskFilters::default()
+            });
             database
-                .list_task_items_from_current_projection(
-                    &self.active_workspace.id,
-                    crate::query::TaskFilters {
-                        include_deleted: true,
-                        expand_recurring: true,
-                        task_ids: crate::query::TaskIdFilter::Only(summaries),
-                        ..crate::query::TaskFilters::default()
-                    },
-                    crate::query::TaskQueryMode::Flat,
-                    crate::query::TaskSort::Created,
-                    crate::query::SortDirection::Asc,
-                )
+                .list_task_items_with_display_refs(workspace_id, read, display_refs)
                 .await?
         };
         for detail in hydrated {
@@ -1007,7 +1056,11 @@ impl TuiProjection {
         Some(project)
     }
 
-    async fn load_epic_child_tasks(&mut self, database: &Database) -> Result<()> {
+    async fn load_epic_child_tasks(
+        &mut self,
+        database: &Database,
+        display_refs: &DisplayRefContext,
+    ) -> Result<()> {
         if self.view_state.render_mode() != TaskListRenderMode::Epics {
             return Ok(());
         }
@@ -1032,17 +1085,15 @@ impl TuiProjection {
         if child_ids.is_empty() {
             return Ok(());
         }
+        let read = tasks_by_id(crate::query::TaskFilters {
+            task_ids: crate::query::TaskIdFilter::Only(child_ids),
+            ..crate::query::TaskFilters::default()
+        });
         let children = database
-            .list_task_summary_items_from_current_projection(
+            .list_task_summary_items_with_display_refs(
                 &self.active_workspace.id,
-                crate::query::TaskFilters {
-                    task_ids: crate::query::TaskIdFilter::Only(child_ids),
-                    ..crate::query::TaskFilters::default()
-                },
-                crate::query::TaskQueryMode::Flat,
-                crate::query::TaskSort::Created,
-                crate::query::SortDirection::Asc,
-                None,
+                read,
+                display_refs,
             )
             .await?;
         self.tasks.extend(children);
@@ -1065,6 +1116,17 @@ impl TuiProjection {
             .filter(|item| item.task.is_epic)
             .map(|item| item.task.id.clone())
             .collect()
+    }
+}
+
+/// Reads the tasks `filters` names by id, in the order it names them.
+fn tasks_by_id(filters: crate::query::TaskFilters) -> TaskListRead {
+    TaskListRead {
+        filters,
+        mode: crate::query::TaskQueryMode::Flat,
+        sort: crate::query::TaskSort::Created,
+        direction: crate::query::SortDirection::Asc,
+        limit: None,
     }
 }
 
