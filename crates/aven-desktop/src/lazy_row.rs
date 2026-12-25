@@ -12,6 +12,7 @@ type Build = Box<dyn FnOnce(&mut Window, &mut App) -> AnyElement>;
 pub struct LazyRow {
     height: Pixels,
     build: Option<Build>,
+    clipped: bool,
 }
 
 impl LazyRow {
@@ -22,7 +23,16 @@ impl LazyRow {
         Self {
             height,
             build: Some(Box::new(build)),
+            clipped: false,
         }
+    }
+
+    /// Leaves the content out while the row is outside the visible area. A
+    /// `list` only asks for rows near it, but a scrolling `div` asks for all.
+    /// Content must not be drawn away from the row's own place.
+    pub fn clipped(mut self) -> Self {
+        self.clipped = true;
+        self
     }
 }
 
@@ -69,6 +79,9 @@ impl Element for LazyRow {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
+        if self.clipped && !bounds.intersects(&window.content_mask().bounds) {
+            return None;
+        }
         let mut content = self.build.take()?(window, cx);
         let space = size(
             AvailableSpace::Definite(bounds.size.width),

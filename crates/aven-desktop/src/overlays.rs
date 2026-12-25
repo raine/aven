@@ -1,4 +1,5 @@
 //! Surfaces above the window: menus and the toast.
+use std::cell::RefCell;
 use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
 use std::time::Duration;
@@ -15,6 +16,7 @@ use gpui::{
 use crate::actions::RunToastAction;
 use crate::input::{Editor, EditorEvent, Mode};
 use crate::kit::*;
+use crate::lazy_row::LazyRow;
 use crate::schedule::{CALENDAR_HEIGHT, Calendar};
 use crate::shell::Root;
 use crate::theme::{Theme, theme};
@@ -239,8 +241,105 @@ enum Shown {
     Read,
 }
 
+/// What one typed text leaves of a menu.
+struct Lines {
+    query: String,
+    /// How many entries there were to rank. Picking can add one.
+    ranked: usize,
+    /// What the text reads as, if the menu reads text.
+    read: Option<Entry>,
+    /// The entries left, closest first and otherwise in order. What the text
+    /// reads as leads, in place of the entries that say the same.
+    shown: Vec<Shown>,
+    /// Where in `shown` the lines that can be picked are, in order.
+    picks: Vec<usize>,
+}
+
+impl Lines {
+    fn rank(
+        entries: &[Entry],
+        query: String,
+        read: Option<&dyn Fn(&str) -> Option<Entry>>,
+        create: bool,
+    ) -> Self {
+        let text = query.trim();
+        let read = read
+            .filter(|_| !text.is_empty())
+            .and_then(|read| read(text));
+        let said = |entry: &Entry| {
+            let said = read.as_ref();
+            said.is_some_and(|read| entry.label == read.label || entry.hint == read.label)
+        };
+        let mut ranked: Vec<(Closeness, usize)> = (0..entries.len())
+            .filter_map(|ix| {
+                let entry = &entries[ix];
+                if text.is_empty() {
+                    return Some((Closeness::Exact, ix));
+                }
+                if entry.head || said(entry) {
+                    return None;
+                }
+                let label = entry.label.to_lowercase();
+                let found = closeness(text, &label, &entry.hint.to_lowercase());
+                found.map(|closeness| (closeness, ix))
+            })
+            .collect();
+        ranked.sort_by_key(|(closeness, _)| *closeness);
+        let mut shown: Vec<Shown> = ranked.into_iter().map(|(_, ix)| Shown::Item(ix)).collect();
+        let exact = || {
+            entries
+                .iter()
+                .any(|entry| entry.label.to_lowercase() == text)
+        };
+        if create && !text.is_empty() && !exact() {
+            shown.push(Shown::Create);
+        }
+        if read.is_some() {
+            shown.insert(0, Shown::Read);
+        }
+        let can_pick = |line: &Shown| match line {
+            Shown::Item(ix) => !entries[*ix].head && !entries[*ix].off,
+            Shown::Create | Shown::Read => true,
+        };
+        let picks = (0..shown.len())
+            .filter(|at| can_pick(&shown[*at]))
+            .collect();
+        Self {
+            query,
+            ranked: entries.len(),
+            read,
+            shown,
+            picks,
+        }
+    }
+
+    fn typing(&self) -> bool {
+        !self.query.trim().is_empty()
+    }
+
+    /// The line picked by the highlight at `index`.
+    fn picked(&self, index: usize) -> Option<Shown> {
+        self.picks.get(index).map(|at| self.shown[*at])
+    }
+
+    /// The highlight index that picks the line at `at`, if it can be picked.
+    fn pick_of(&self, at: usize) -> Option<usize> {
+        self.picks.binary_search(&at).ok()
+    }
+
+    /// The entry `line` stands for, if it is not a line that creates one.
+    fn entry<'a>(&'a self, entries: &'a [Entry], line: Shown) -> Option<&'a Entry> {
+        match line {
+            Shown::Item(ix) => entries.get(ix),
+            Shown::Create => None,
+            Shown::Read => self.read.as_ref(),
+        }
+    }
+}
+
 pub struct Menu {
     entries: Vec<Entry>,
+    lines: RefCell<Option<Rc<Lines>>>,
     options: MenuOptions,
     input: Entity<Editor>,
     index: usize,
@@ -367,12 +466,8 @@ impl Menu {
         self.input.read(cx).text().to_lowercase()
     }
 
-    /// What the typed text reads as, if the menu reads text.
-    fn read(&self, cx: &App) -> Option<Entry> {
-        let query = self.query(cx);
-        let query = query.trim();
-        let read = self.options.read.as_ref().filter(|_| !query.is_empty())?;
-        read(query)
+    fn row_height(&self) -> f32 {
+        if self.options.plain { 28. } else { 30. }
     }
 
     /// The calendar, while it stands in for the list. Typing returns to the list.
@@ -381,52 +476,20 @@ impl Menu {
         calendar.filter(|_| self.calendar_open && self.query(cx).trim().is_empty())
     }
 
-    /// The entries the typed text leaves, closest first and otherwise in order.
-    /// What it reads as leads, in place of the entries that say the same.
-    fn shown(&self, cx: &App) -> Vec<Shown> {
+    /// The lines for the typed text, ranked again only when that changes.
+    fn lines(&self, cx: &App) -> Rc<Lines> {
         let query = self.query(cx);
-        let query = query.trim();
-        let read = self.read(cx);
-        let said = |entry: &Entry| {
-            let said = read.as_ref();
-            said.is_some_and(|read| entry.label == read.label || entry.hint == read.label)
-        };
-        let mut ranked: Vec<(Closeness, usize)> = (0..self.entries.len())
-            .filter_map(|ix| {
-                let entry = &self.entries[ix];
-                if query.is_empty() {
-                    return Some((Closeness::Exact, ix));
-                }
-                if entry.head || said(entry) {
-                    return None;
-                }
-                let label = entry.label.to_lowercase();
-                let found = closeness(query, &label, &entry.hint.to_lowercase());
-                found.map(|closeness| (closeness, ix))
-            })
-            .collect();
-        ranked.sort_by_key(|(closeness, _)| *closeness);
-        let mut shown: Vec<Shown> = ranked.into_iter().map(|(_, ix)| Shown::Item(ix)).collect();
-        let exact = self
-            .entries
-            .iter()
-            .any(|entry| entry.label.to_lowercase() == query);
-        if self.options.create.is_some() && !query.is_empty() && !exact {
-            shown.push(Shown::Create);
+        let mut kept = self.lines.borrow_mut();
+        let current =
+            |lines: &&Rc<Lines>| lines.query == query && lines.ranked == self.entries.len();
+        if let Some(lines) = kept.as_ref().filter(current) {
+            return lines.clone();
         }
-        if read.is_some() {
-            shown.insert(0, Shown::Read);
-        }
-        shown
-    }
-
-    /// The shown lines that can be picked, in order.
-    fn picks(&self, cx: &App) -> Vec<Shown> {
-        let can_pick = |line: &Shown| match line {
-            Shown::Item(ix) => !self.entries[*ix].head && !self.entries[*ix].off,
-            Shown::Create | Shown::Read => true,
-        };
-        self.shown(cx).into_iter().filter(can_pick).collect()
+        let read = self.options.read.as_deref();
+        let create = self.options.create.is_some();
+        let lines = Rc::new(Lines::rank(&self.entries, query, read, create));
+        *kept = Some(lines.clone());
+        lines
     }
 }
 
@@ -448,6 +511,7 @@ impl Root {
         let focus = input.read(cx).focus.clone();
         self.menu = Some(Menu {
             entries,
+            lines: RefCell::default(),
             index: if options.plain { usize::MAX } else { 0 },
             options,
             choice_focus: cx.focus_handle(),
@@ -465,10 +529,10 @@ impl Root {
             .filter(|menu| menu.options.choice.is_some())
         {
             let entries = &menu.entries;
-            let current = menu
-                .picks(cx)
-                .iter()
-                .position(|line| matches!(line, Shown::Item(ix) if entries[*ix].checked));
+            let lines = menu.lines(cx);
+            let checked =
+                |at: &usize| matches!(lines.shown[*at], Shown::Item(ix) if entries[ix].checked);
+            let current = lines.picks.iter().position(checked);
             menu.index = current.unwrap_or(0);
             let focus = menu.choice_focus.clone();
             window.focus(&focus, cx);
@@ -514,13 +578,14 @@ impl Root {
         let Some(menu) = self.menu.as_mut() else {
             return;
         };
-        let Some(line) = menu.picks(cx).get(index).copied() else {
+        let lines = menu.lines(cx);
+        let Some(line) = lines.picked(index) else {
             return;
         };
         let ix = match line {
             Shown::Item(ix) => ix,
             Shown::Create => {
-                let label = normalize_label(&menu.query(cx));
+                let label = normalize_label(&lines.query);
                 let create = menu.options.create.clone();
                 let Some(entry) = create.map(|create| create(label)) else {
                     return;
@@ -529,7 +594,7 @@ impl Root {
                 menu.entries.len() - 1
             }
             Shown::Read => {
-                let Some(entry) = menu.read(cx) else {
+                let Some(entry) = lines.read.clone() else {
                     return;
                 };
                 menu.entries.push(entry);
@@ -634,7 +699,7 @@ impl Root {
                 _ => {}
             }
         }
-        let count = menu.picks(cx).len();
+        let count = menu.lines(cx).picks.len();
         let index = if menu.index == usize::MAX {
             None
         } else {
@@ -664,7 +729,7 @@ impl Root {
             return;
         }
         let index = menu.index;
-        let last = menu.picks(cx).len().saturating_sub(1);
+        let last = menu.lines(cx).picks.len().saturating_sub(1);
         match stroke.key.as_str() {
             "escape" => self.close_menu(window, cx),
             "enter" => self.pick(index, window, cx),
@@ -689,17 +754,14 @@ impl Root {
     fn set_menu_index(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(menu) = self.menu.as_mut() {
             menu.index = index;
-            let picks = menu.picks(cx);
-            let line = picks.get(index).copied();
-            let shown = menu.shown(cx);
-            let position = shown.iter().position(|shown| Some(*shown) == line);
+            let lines = menu.lines(cx);
             if index == 0 {
                 // The list may have just been filtered, so old row bounds can't be trusted.
                 menu.scroll.set_offset(point(px(0.), px(0.)));
-            } else if let Some(position) = position {
+            } else if let Some(position) = lines.picks.get(index).copied() {
                 // A separator is a child of the list too.
-                let typing = !menu.query(cx).trim().is_empty();
-                let separators = shown[..=position]
+                let typing = lines.typing();
+                let separators = lines.shown[..=position]
                     .iter()
                     .filter(|line| {
                         matches!(line, Shown::Item(item) if menu.entries[*item].sep && !typing)
@@ -720,10 +782,8 @@ impl Root {
         let menu = self.menu.as_ref()?;
         let t = theme(cx);
         let (wide, plain) = (menu.options.wide, menu.options.plain);
-        let query = menu.query(cx);
-        let typing = !query.trim().is_empty();
-        let shown = menu.shown(cx);
-        let picks = menu.picks(cx);
+        let lines = menu.lines(cx);
+        let typing = lines.typing();
         let width = if wide {
             WIDE_MENU_WIDTH
         } else if plain {
@@ -732,7 +792,7 @@ impl Root {
             MENU_WIDTH
         };
         let viewport = window.viewport_size();
-        let row = if plain { 28. } else { 30. };
+        let row = menu.row_height();
         let choice = menu.options.choice.clone();
         let input_height = match (wide, plain && !typing) {
             _ if choice.is_some() => 34.,
@@ -743,20 +803,14 @@ impl Root {
         let header = menu.options.header.as_ref();
         let header_height = header.map_or(0., |_| MENU_HEADER_HEIGHT);
         let calendar = menu.calendar(cx);
-        let typed = menu.read(cx);
-        let entry_of = |line: &Shown| match line {
-            Shown::Item(item) => menu.entries.get(*item),
-            Shown::Create => None,
-            Shown::Read => typed.as_ref(),
-        };
-        let note = picks
-            .get(menu.index)
-            .and_then(entry_of)
+        let note = lines
+            .picked(menu.index)
+            .and_then(|line| lines.entry(&menu.entries, line))
             .and_then(|entry| entry.note.clone())
             .filter(|_| calendar.is_none());
         let body: f32 = match calendar {
             Some(_) => CALENDAR_HEIGHT - 10.,
-            None => shown.len().max(1) as f32 * row,
+            None => lines.shown.len().max(1) as f32 * row,
         };
         let max_height = if wide {
             470.
@@ -790,7 +844,7 @@ impl Root {
                 top.min(viewport.height - px(height + 12.)).max(px(12.)),
             )
         };
-        let rows = Self::render_menu_rows(menu, &query, &shown, &picks, typed.as_ref(), cx, &t);
+        let rows = Self::render_menu_rows(menu, &lines, cx, &t);
         Some(
             div()
                 .id("menu-layer")
@@ -916,23 +970,10 @@ impl Root {
 
     fn render_menu_rows(
         menu: &Menu,
-        query: &str,
-        shown: &[Shown],
-        picks: &[Shown],
-        typed: Option<&Entry>,
+        lines: &Rc<Lines>,
         cx: &mut Context<Self>,
         t: &Theme,
     ) -> Stateful<Div> {
-        let (plain, multi) = (menu.options.plain, menu.options.multi);
-        let typing = !query.trim().is_empty();
-        let row = if plain { 28. } else { 30. };
-        let choice = &menu.options.choice;
-        let header = menu.options.header.as_ref();
-        let entry_of = |line: &Shown| match line {
-            Shown::Item(item) => menu.entries.get(*item),
-            Shown::Create => None,
-            Shown::Read => typed,
-        };
         let mut rows = div()
             .id("menu-rows")
             .flex_1()
@@ -940,21 +981,10 @@ impl Root {
             .p(px(MENU_PADDING))
             .overflow_y_scroll()
             .track_scroll(&menu.scroll);
-        for (ix, line) in shown.iter().enumerate() {
-            let pick = picks.iter().position(|one| one == line);
-            let on = pick.is_some() && pick == Some(menu.index);
-            let created;
-            let (label, entry): (&str, Option<&Entry>) = match line {
-                Shown::Item(_) | Shown::Read => {
-                    let entry = entry_of(line);
-                    (entry.map_or("", |entry| entry.label.as_str()), entry)
-                }
-                Shown::Create => {
-                    created = format!("+ create \"{}\"", normalize_label(query));
-                    (created.as_str(), None)
-                }
-            };
-            if entry.is_some_and(|entry| entry.head) {
+        let root = cx.entity();
+        for (at, line) in lines.shown.iter().enumerate() {
+            let entry = lines.entry(&menu.entries, *line);
+            if let Some(entry) = entry.filter(|entry| entry.head) {
                 rows = rows.child(
                     div()
                         .flex()
@@ -964,101 +994,32 @@ impl Root {
                         .text(Text::Caption)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.faint)
-                        .child(label.to_string()),
+                        .child(entry.label.clone()),
                 );
                 continue;
             }
-            let danger = entry.is_some_and(|entry| entry.danger);
-            let off = entry.is_some_and(|entry| entry.off);
-            if entry.is_some_and(|entry| entry.sep) && !typing {
+            if entry.is_some_and(|entry| entry.sep) && !lines.typing() {
                 rows = rows.child(div().h(px(1.)).my(px(5.)).mx(px(-5.)).bg(t.line));
             }
-            let mark = entry.map_or(Mark::None, |entry| entry.mark.clone());
-            let color = if danger { t.bad } else { t.muted };
-            let mark = match mark {
-                Mark::None if plain => Some(div().flex_none().size(px(16.)).into_any_element()),
-                Mark::None => None,
-                Mark::Status(status) => Some(status_glyph(status, t).into_any_element()),
-                Mark::Priority(priority) => Some(priority_icon(priority, t).into_any_element()),
-                Mark::Icon(path) => Some(icon(path, color).into_any_element()),
-                Mark::Project(key) => Some(project_dot(&key, t).into_any_element()),
-            };
-            let hint = entry.map(|entry| entry.hint.clone()).unwrap_or_default();
-            rows = rows.child(
-                div()
-                    .id(("menu-item", ix))
-                    .role(Role::MenuItem)
-                    .aria_label(label.to_string())
-                    .flex()
-                    .items_center()
-                    .gap(px(9.))
-                    .min_h(px(row))
-                    .px(px(8.))
-                    .rounded(px(RADIUS_CONTROL))
-                    .text_color(if danger {
-                        t.bad
-                    } else if off {
-                        t.faint
-                    } else if on {
-                        t.ink
-                    } else {
-                        t.body
-                    })
-                    .when(on, |row| row.bg(t.pick()))
-                    .when_some(pick, |row, pick| {
-                        row.on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
-                            if this.menu.as_ref().is_some_and(|menu| menu.index != pick) {
-                                if let Some(menu) = this.menu.as_mut() {
-                                    menu.index = pick;
-                                }
-                                cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.pick(pick, window, cx);
-                            },
-                        ))
-                    })
-                    .when(multi || choice.is_some() || header.is_some(), |row| {
-                        let checked = entry.is_some_and(|entry| entry.checked);
-                        row.child(
-                            div()
-                                .flex_none()
-                                .w(px(12.))
-                                .text_color(t.accent)
-                                .child(if checked { "✓" } else { "" }),
-                        )
-                    })
-                    .when_some(mark, |row, mark| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .w(px(16.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(mark),
-                        )
-                    })
-                    .child(div().min_w_0().truncate().child(label.to_string()))
-                    .when(!hint.is_empty(), |row| {
-                        row.child(
-                            small(Text::Secondary)
-                                .ml_auto()
-                                .flex_none()
-                                .text_color(t.faint)
-                                .child(hint),
-                        )
-                    }),
-            );
+            let (root, lines) = (root.clone(), lines.clone());
+            let row = LazyRow::new(px(menu.row_height()), move |_, cx| {
+                root.update(cx, |this, cx| {
+                    let t = theme(cx);
+                    let menu = this.menu.as_ref();
+                    menu.map_or_else(
+                        || div().into_any_element(),
+                        |menu| Self::render_menu_row(menu, &lines, at, cx, &t).into_any_element(),
+                    )
+                })
+            });
+            rows = rows.child(row.clipped());
         }
-        if shown.is_empty() {
+        if lines.shown.is_empty() {
             rows = rows.child(
                 div()
                     .flex()
                     .items_center()
-                    .min_h(px(row))
+                    .min_h(px(menu.row_height()))
                     .px(px(8.))
                     .text_color(t.body)
                     .child(menu.options.unread.map_or_else(
@@ -1068,6 +1029,104 @@ impl Root {
             );
         }
         rows
+    }
+
+    /// The line at `at`, which is not a heading.
+    fn render_menu_row(
+        menu: &Menu,
+        lines: &Lines,
+        at: usize,
+        cx: &mut Context<Self>,
+        t: &Theme,
+    ) -> Stateful<Div> {
+        let (plain, multi) = (menu.options.plain, menu.options.multi);
+        let (choice, header) = (&menu.options.choice, &menu.options.header);
+        let pick = lines.pick_of(at);
+        let on = pick.is_some_and(|pick| pick == menu.index);
+        let entry = lines.entry(&menu.entries, lines.shown[at]);
+        let label = entry.map_or_else(
+            || format!("+ create \"{}\"", normalize_label(&lines.query)),
+            |entry| entry.label.clone(),
+        );
+        let danger = entry.is_some_and(|entry| entry.danger);
+        let off = entry.is_some_and(|entry| entry.off);
+        let mark = entry.map_or(Mark::None, |entry| entry.mark.clone());
+        let color = if danger { t.bad } else { t.muted };
+        let mark = match mark {
+            Mark::None if plain => Some(div().flex_none().size(px(16.)).into_any_element()),
+            Mark::None => None,
+            Mark::Status(status) => Some(status_glyph(status, t).into_any_element()),
+            Mark::Priority(priority) => Some(priority_icon(priority, t).into_any_element()),
+            Mark::Icon(path) => Some(icon(path, color).into_any_element()),
+            Mark::Project(key) => Some(project_dot(&key, t).into_any_element()),
+        };
+        let hint = entry.map(|entry| entry.hint.clone()).unwrap_or_default();
+        div()
+            .id(("menu-item", at))
+            .role(Role::MenuItem)
+            .aria_label(label.clone())
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .w_full()
+            .h(px(menu.row_height()))
+            .px(px(8.))
+            .rounded(px(RADIUS_CONTROL))
+            .text_color(if danger {
+                t.bad
+            } else if off {
+                t.faint
+            } else if on {
+                t.ink
+            } else {
+                t.body
+            })
+            .when(on, |row| row.bg(t.pick()))
+            .when_some(pick, |row, pick| {
+                row.on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                    if this.menu.as_ref().is_some_and(|menu| menu.index != pick) {
+                        if let Some(menu) = this.menu.as_mut() {
+                            menu.index = pick;
+                        }
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick(pick, window, cx);
+                }))
+            })
+            .when(multi || choice.is_some() || header.is_some(), |row| {
+                let checked = entry.is_some_and(|entry| entry.checked);
+                row.child(
+                    div()
+                        .flex_none()
+                        .w(px(12.))
+                        .text_color(t.accent)
+                        .child(if checked { "✓" } else { "" }),
+                )
+            })
+            .when_some(mark, |row, mark| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .w(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(mark),
+                )
+            })
+            // The height is fixed, so a label with line breaks has to fit one line.
+            .child(div().min_w_0().truncate().child(label.replace('\n', " ")))
+            .when(!hint.is_empty(), |row| {
+                row.child(
+                    small(Text::Secondary)
+                        .ml_auto()
+                        .flex_none()
+                        .text_color(t.faint)
+                        .child(hint),
+                )
+            })
     }
 
     fn render_toast_actions(
@@ -1390,7 +1449,9 @@ fn toast_button(
 mod tests {
     use gpui::{Bounds, point, size};
 
-    use super::{Closeness, MENU_PADDING, closeness, px, revealed_offset, shortest_span};
+    use super::{
+        Closeness, Entry, Lines, MENU_PADDING, Shown, closeness, px, revealed_offset, shortest_span,
+    };
 
     #[test]
     fn composer_choices_have_no_keys_or_checks_and_epics_omit_only_inbox() {
@@ -1459,6 +1520,48 @@ mod tests {
             assert_eq!(row.top() + offset, view.top() + px(2.));
             assert_eq!(row.bottom() + offset, view.bottom() - px(2.));
         }
+    }
+
+    #[test]
+    fn a_highlight_skips_the_lines_that_cannot_be_picked() {
+        let entry = |label: &str| Entry::new(label, |_, _, _| {});
+        let entries = [
+            Entry::head("Tasks"),
+            entry("Sync notes"),
+            entry("Async crash").off(true),
+            entry("Sync"),
+        ];
+        let lines = Lines::rank(&entries, String::new(), None, true);
+        let items = [0, 1, 2, 3].map(Shown::Item);
+        assert!(lines.shown == items);
+        assert!(lines.picked(0) == Some(Shown::Item(1)));
+        assert!(lines.picked(1) == Some(Shown::Item(3)));
+        assert!(lines.picked(2).is_none());
+        assert_eq!(
+            [0, 1, 2, 3].map(|at| lines.pick_of(at)),
+            [None, Some(0), None, Some(1)]
+        );
+
+        // Typing drops headings and orders by closeness, not by place.
+        let lines = Lines::rank(&entries, "sync".to_string(), None, true);
+        assert!(lines.shown == [3, 1, 2].map(Shown::Item));
+        assert_eq!(lines.picks, [0, 1]);
+        let lines = Lines::rank(&entries, "syn ".to_string(), None, true);
+        assert!(lines.shown.last() == Some(&Shown::Create));
+        assert_eq!(lines.pick_of(3), Some(2));
+    }
+
+    #[test]
+    fn what_the_text_reads_as_leads_in_place_of_the_same_entry() {
+        let entry = |label: &str| Entry::new(label, |_, _, _| {});
+        let entries = [entry("Today"), entry("Tomorrow")];
+        let read = |text: &str| (text == "to").then(|| entry("Tomorrow"));
+        let lines = Lines::rank(&entries, "to".to_string(), Some(&read), false);
+        assert!(lines.shown == [Shown::Read, Shown::Item(0)]);
+        let first = lines.entry(&entries, lines.shown[0]).unwrap();
+        assert_eq!(first.label, "Tomorrow");
+        let lines = Lines::rank(&entries, String::new(), Some(&read), false);
+        assert!(lines.read.is_none());
     }
 
     /// The labels `query` leaves, as a menu lists them.
