@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontFeatures, FontWeight,
-    GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, PathBuilder, Pixels, Point, ScrollEvent, SharedString, Size, Style,
-    TextRun, TextStyle, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill,
-    point, prelude::*, px, quad, relative, size, transparent_black,
+    GlobalElementId, Hsla, KeyBinding, LayoutId, LineLayout, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, PathBuilder, Pixels, Point, ScrollEvent, SharedString,
+    Size, Style, TextRun, TextStyle, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions,
+    div, fill, point, prelude::*, px, quad, relative, size, transparent_black,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -281,9 +281,24 @@ struct Para {
     start: usize,
     end: usize,
     line: std::rc::Rc<WrappedLine>,
+    /// Whether the line's glyphs are in text order.
+    in_order: bool,
     rows: Vec<Row>,
     left: Pixels,
     top: Pixels,
+}
+
+impl Para {
+    /// How many rows at the start are `before`. Rows follow the glyphs, so
+    /// their offsets can go back too unless the glyphs are in text order.
+    fn rows_until(&self, before: impl Fn(&Row) -> bool) -> usize {
+        if self.in_order {
+            self.rows.partition_point(before)
+        } else {
+            let first = self.rows.iter().position(|row| !before(row));
+            first.unwrap_or(self.rows.len())
+        }
+    }
 }
 
 /// Marker and body ranges occupy separate columns at the same vertical origin.
@@ -380,7 +395,40 @@ fn wrapped_rows(
     (rows, widest)
 }
 
+/// `LineLayout::x_for_index`, by binary search where the glyphs are in text
+/// order, as they are outside right-to-left text.
+fn x_for_index(layout: &LineLayout, in_order: bool, index: usize) -> Pixels {
+    if !in_order {
+        return layout.x_for_index(index);
+    }
+    let run = layout
+        .runs
+        .partition_point(|run| run.glyphs.last().is_some_and(|glyph| glyph.index < index));
+    let Some(run) = layout.runs.get(run) else {
+        return layout.width;
+    };
+    let glyph = run.glyphs.partition_point(|glyph| glyph.index < index);
+    run.glyphs[glyph].position.x
+}
+
+/// Whether every run holds glyphs and their offsets never go back.
+fn glyphs_in_order(layout: &LineLayout) -> bool {
+    layout.runs.iter().all(|run| !run.glyphs.is_empty())
+        && layout
+            .runs
+            .iter()
+            .flat_map(|run| &run.glyphs)
+            .is_sorted_by_key(|glyph| glyph.index)
+}
+
+/// The item of `items`, which are in order, that holds `line`.
+fn on_line<T>(items: &[T], lines: impl Fn(&T) -> Range<usize>, line: usize) -> Option<&T> {
+    let ix = items.partition_point(|item| lines(item).end <= line);
+    items.get(ix).filter(|item| lines(item).contains(&line))
+}
+
 struct TextLayout {
+    /// In text order.
     paras: Vec<Para>,
     backdrops: Vec<(Bounds<Pixels>, Backdrop)>,
     line_height: Pixels,
@@ -397,27 +445,39 @@ impl TextLayout {
     }
 
     fn x_of(para: &Para, row: &Row, offset: usize) -> Pixels {
-        para.line
-            .unwrapped_layout
-            .x_for_index(offset.saturating_sub(para.start))
-            - row.x0
-            + para.left
+        let index = offset.saturating_sub(para.start);
+        x_for_index(&para.line.unwrapped_layout, para.in_order, index) - row.x0 + para.left
     }
 
     fn locate(&self, offset: usize) -> Option<(&Para, &Row)> {
+        let before = |para: &Para| {
+            offset > para.end || (offset == para.end && (para.marker || para.wraps_on))
+        };
         let para = self
             .paras
-            .iter()
-            .find(|para| {
-                offset < para.end || (!para.marker && !para.wraps_on && offset == para.end)
-            })
+            .get(self.paras.partition_point(before))
             .or(self.paras.last())?;
         let row = para
             .rows
-            .iter()
-            .find(|row| offset < row.end)
+            .get(para.rows_until(|row| row.end <= offset))
             .or(para.rows.last())?;
         Some((para, row))
+    }
+
+    /// The rows holding any of `range`.
+    fn rows_in(&self, range: Range<usize>) -> impl Iterator<Item = (&Para, &Row)> {
+        let from = self.paras.partition_point(|para| para.end <= range.start);
+        self.paras[from..]
+            .iter()
+            .take_while(move |para| para.start < range.end)
+            .flat_map(move |para| {
+                let from = para.rows_until(|row| row.end <= range.start);
+                para.rows[from..]
+                    .iter()
+                    .take_while(move |row| !para.in_order || row.start < range.end)
+                    .filter(move |row| row.start.max(range.start) < row.end.min(range.end))
+                    .map(move |row| (para, row))
+            })
     }
 
     fn position(&self, offset: usize) -> Point<Pixels> {
@@ -1433,7 +1493,12 @@ impl Editor {
     fn runs(&self, range: Range<usize>, style: &TextStyle, color: Hsla, cx: &App) -> Vec<TextRun> {
         let mut cuts = vec![range.start, range.end];
         let inside = |offset: usize| offset > range.start && offset < range.end;
-        let spans = self.spans.iter().map(|span| &span.range);
+        let from = self
+            .spans
+            .partition_point(|span| span.range.end <= range.start);
+        let near = &self.spans[from..];
+        let near = &near[..near.partition_point(|span| span.range.start < range.end)];
+        let spans = near.iter().map(|span| &span.range);
         let tints = self.tints();
         let tinted = tints.iter().map(|tint| &tint.range);
         for span in self.marked.iter().chain(spans).chain(tinted) {
@@ -1442,11 +1507,13 @@ impl Editor {
         cuts.sort_unstable();
         cuts.dedup();
         let theme = theme(cx);
+        let mut near = near.iter().peekable();
         cuts.windows(2)
             .map(|pair| {
                 let (start, end) = (pair[0], pair[1]);
                 let contains = |span: &Range<usize>| span.start <= start && end <= span.end;
-                let span = self.spans.iter().find(|span| contains(&span.range));
+                while near.next_if(|span| span.range.end <= start).is_some() {}
+                let span = near.peek().filter(|span| contains(&span.range));
                 let marks = span.map(|span| span.style.clone()).unwrap_or_default();
                 let painted = tints.iter().find(|tint| contains(&tint.range));
                 let mut font = style.font();
@@ -1559,6 +1626,19 @@ impl Editor {
                 })
                 .collect::<Vec<_>>()
         };
+        // How many quotes hold each line, and the lines quotes start and end at.
+        let mut depths = vec![0_isize; sources.len() + 1];
+        let mut quote_starts = vec![false; sources.len() + 1];
+        let mut quote_ends = vec![false; sources.len() + 1];
+        for Quote { lines, .. } in &self.quotes {
+            if lines.end < depths.len() {
+                depths[lines.start] += 1;
+                depths[lines.end] -= 1;
+                quote_starts[lines.start] = true;
+                quote_ends[lines.end] = true;
+            }
+        }
+        let mut depth = 0;
         // The current table's column widths, inside their padding.
         let mut table: Vec<Pixels> = Vec::new();
         let mut code_top = px(0.);
@@ -1566,17 +1646,14 @@ impl Editor {
         let mut code_backdrop = 0;
         for (ix, source) in sources.iter().enumerate() {
             let end = start + source.len();
-            let block = self
-                .blocks
-                .iter()
-                .find(|block| block.lines.contains(&ix))
-                .filter(|_| !is_placeholder);
+            let block =
+                on_line(&self.blocks, |block| block.lines.clone(), ix).filter(|_| !is_placeholder);
             let kind = block.map(|block| &block.kind);
             let first = block.is_some_and(|block| block.lines.start == ix);
             let last = block.is_some_and(|block| block.lines.end == ix + 1);
-            let depth = self.quotes.iter().filter(|quote| quote.lines.contains(&ix));
-            let quote_left = QUOTE_INDENT * depth.count() as f32;
-            let item = self.lists.iter().find(|item| item.line == ix);
+            depth += depths[ix];
+            let quote_left = QUOTE_INDENT * depth as f32;
+            let item = on_line(&self.lists, |item| item.line..item.line + 1, ix);
             let mut parts = text_columns(start..end, quote_left, item, &columns);
             let base = parts.last().map_or(quote_left, |part| part.1);
             let (size, height, ink) = match kind {
@@ -1778,6 +1855,7 @@ impl Editor {
                         line_height: height,
                         start,
                         end: start + line.text.len(),
+                        in_order: glyphs_in_order(&line.unwrapped_layout),
                         line: line.into(),
                         rows,
                         left,
@@ -1822,13 +1900,11 @@ impl Editor {
             }
             if let Some(gap) = self.paragraph_gap
                 && ix + 1 < sources.len()
-                && !self.tight.contains(&ix)
+                && self.tight.binary_search(&ix).is_err()
             {
                 top += gap;
                 // Quotes in a row keep apart, so their bars don't join up.
-                let ends = self.quotes.iter().any(|quote| quote.lines.end == ix + 1);
-                let starts = self.quotes.iter().any(|quote| quote.lines.start == ix + 1);
-                if ends && starts {
+                if quote_ends[ix + 1] && quote_starts[ix + 1] {
                     top += gap;
                 }
             }
@@ -2209,13 +2285,11 @@ impl Element for EditorElement {
             .quotes
             .iter()
             .filter_map(|quote| {
-                let mut paras = layout
-                    .paras
-                    .iter()
-                    .filter(|para| quote.lines.contains(&para.source_line));
-                let first = paras.next()?;
+                let line =
+                    |line: usize| layout.paras.partition_point(|para| para.source_line < line);
+                let paras = &layout.paras[line(quote.lines.start)..line(quote.lines.end)];
+                let (first, last) = (paras.first()?, paras.last()?);
                 let top = first.top;
-                let last = paras.next_back().unwrap_or(first);
                 let bottom = last.rows.last()?.top + last.line_height;
                 let left = QUOTE_INDENT * quote.depth as f32;
                 Some(fill(
@@ -2349,18 +2423,12 @@ impl Element for EditorElement {
             }
         }
         for (range, key) in chips {
-            for (para, row) in layout.rows() {
-                if code_lines
-                    .iter()
-                    .any(|lines| lines.contains(&para.source_line))
-                {
+            for (para, row) in layout.rows_in(range.clone()) {
+                if on_line(&code_lines, Range::clone, para.source_line).is_some() {
                     continue;
                 }
                 let start = range.start.max(row.start);
                 let end = range.end.min(row.end);
-                if start >= end {
-                    continue;
-                }
                 // Keys carry their padding inside the cap.
                 let pad = if key { px(0.) } else { px(3.) };
                 let left = TextLayout::x_of(para, row, start) - pad;
@@ -2657,6 +2725,7 @@ mod code_wrap_tests {
                 line_height: HEIGHT,
                 start,
                 end: start + line.text.len(),
+                in_order: glyphs_in_order(&line.unwrapped_layout),
                 line: line.into(),
                 rows,
                 left,
@@ -2754,5 +2823,97 @@ mod code_wrap_tests {
         assert_eq!(layout.rows().next().unwrap().1.end, 21);
         let past = point(px(500.), px(1.));
         assert_eq!(layout.offset_at(past, &text), 18);
+    }
+
+    #[test]
+    fn searching_a_line_finds_what_scanning_it_does() {
+        let line = |runs: &[&[usize]]| LineLayout {
+            width: px(1000.),
+            runs: runs
+                .iter()
+                .map(|glyphs| gpui::ShapedRun {
+                    font_id: gpui::FontId(1),
+                    glyphs: glyphs
+                        .iter()
+                        .map(|&index| gpui::ShapedGlyph {
+                            id: gpui::GlyphId(1),
+                            position: point(px(index as f32 * 7. + 1.), px(0.)),
+                            index,
+                            is_emoji: false,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            ..LineLayout::default()
+        };
+        // Ligatures skip offsets, combining marks repeat them, and text running
+        // right to left goes back.
+        let cases: [(&[&[usize]], bool); 6] = [
+            (&[], true),
+            (&[&[0, 1, 2, 5, 5, 6], &[7], &[9, 12]], true),
+            (&[&[0, 1], &[], &[2, 3]], false),
+            (&[&[0, 1, 8, 6, 4], &[10]], false),
+            (&[&[6, 7], &[0, 2]], false),
+            (&[&[3]], true),
+        ];
+        for (runs, in_order) in cases {
+            let line = line(runs);
+            assert_eq!(glyphs_in_order(&line), in_order, "{runs:?}");
+            for index in 0..15 {
+                assert_eq!(
+                    x_for_index(&line, in_order, index),
+                    line.x_for_index(index),
+                    "{index} in {runs:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_range_finds_just_the_rows_it_reaches() {
+        let text = "one two three four five six seven ".repeat(4);
+        let (layout, _) = lay_out(&text, CELL * 12.);
+        for start in 0..text.len() {
+            for end in [start + 1, start + 9, start + 40] {
+                let found: Vec<_> = layout
+                    .rows_in(start..end)
+                    .map(|(_, row)| (row.start, row.end))
+                    .collect();
+                let reached: Vec<_> = layout
+                    .rows()
+                    .filter(|(_, row)| row.start.max(start) < row.end.min(end))
+                    .map(|(_, row)| (row.start, row.end))
+                    .collect();
+                assert_eq!(found, reached, "{start}..{end}");
+            }
+        }
+    }
+    #[test]
+    fn rows_that_go_back_in_the_text_are_all_considered() {
+        let (mut layout, _) = lay_out(&"x".repeat(117), CELL * 200.);
+        // How a left-to-right line with a right-to-left stretch wraps.
+        let para = &mut layout.paras[0];
+        para.in_order = false;
+        para.rows = [(0, 114), (114, 82), (82, 48), (48, 117)]
+            .into_iter()
+            .map(|(start, end)| Row {
+                start,
+                end,
+                x0: px(0.),
+                top: px(start as f32),
+            })
+            .collect();
+        for offset in 0..=117 {
+            let rows = &layout.paras[0].rows;
+            let scanned = rows.iter().find(|row| offset < row.end);
+            let scanned = scanned.or(rows.last()).unwrap();
+            assert_eq!(layout.locate(offset).unwrap().1.start, scanned.start);
+            let found = layout.rows_in(offset..offset + 5).map(|(_, row)| row.start);
+            let reached = rows
+                .iter()
+                .filter(|row| row.start.max(offset) < row.end.min(offset + 5))
+                .map(|row| row.start);
+            assert!(found.eq(reached), "{offset}");
+        }
     }
 }

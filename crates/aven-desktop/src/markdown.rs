@@ -69,7 +69,8 @@ pub struct Block {
     pub kind: BlockKind,
 }
 
-/// Lines joined by newlines, with the styles laid over them.
+/// Lines joined by newlines, with the styles laid over them. Everything but the
+/// quotes, which nest, is in text order without overlaps, so it can be searched.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rendered {
     pub text: String,
@@ -1034,5 +1035,24 @@ mod tests {
     #[test]
     fn empty_text_renders_nothing() {
         assert_eq!(render(""), Rendered::default());
+    }
+    #[test]
+    fn spans_lines_and_blocks_come_in_text_order() {
+        let source = "# A `b` **c**\n\n---\n\n> - [x] one `k`\n>   1. two<br>three\n>\n> > in ***x*** <kbd>Cmd</kbd>\n\n| a | b |\n| - | - |\n| `c` | https://d.test |\n\n```\nx\n\ny\n```\n\n#\n\n<details><b>s</b>\n- z</details>\n\n- a\n\n  b\\\n  c\n";
+        for source in [source.repeat(3), format!("#\n\n---\n\n{source}")] {
+            let out = render(&source);
+            assert!(!out.spans.iter().any(|span| span.range.is_empty()));
+            assert!(
+                out.spans
+                    .windows(2)
+                    .all(|pair| pair[0].range.end <= pair[1].range.start)
+            );
+            assert!(out.lists.is_sorted_by_key(|item| item.line));
+            assert!(out.tight.is_sorted());
+            assert!(out.blocks.is_sorted_by_key(|block| block.lines.start));
+            assert!(out.blocks.is_sorted_by_key(|block| block.lines.end));
+            let lines = out.text.split('\n').count();
+            assert!(out.quotes.iter().all(|quote| quote.lines.end <= lines));
+        }
     }
 }
