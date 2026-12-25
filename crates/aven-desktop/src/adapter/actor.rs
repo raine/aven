@@ -40,9 +40,9 @@ use aven_host::notify::{self, Deliver, DeliveryLock};
 use aven_host::schedule_input::{ParsedScheduleInput, parse_schedule_input};
 use aven_host::store::task_selection::TaskSelection;
 use aven_host::store::{
-    ClosedTaskVisibility, EpicContext, PendingTaskAttachment, PriorityMutation, SelectionRestore,
-    TaskDateField, TaskLayout, TaskOrder, TaskProjectionOrigin, TaskQuery, TaskScope,
-    TaskScopeTarget, TaskTextField, TaskViewState, TuiStore, committed_mutation_error,
+    ClosedTaskVisibility, EpicContext, PendingTaskAttachment, PriorityMutation, RefreshScope,
+    SelectionRestore, TaskDateField, TaskLayout, TaskOrder, TaskProjectionOrigin, TaskQuery,
+    TaskScope, TaskScopeTarget, TaskTextField, TaskViewState, TuiStore, committed_mutation_error,
     mutation_committed, recurrence_draft, task_creation_committed,
 };
 use aven_host::sync::encrypted::{DaemonRound, DaemonSync};
@@ -235,11 +235,12 @@ async fn open_store_in_view(
     let database = Database::open(path).await?;
     crate::startup::mark("database-ready");
     let workspace = database.restore_queue_workspace().await?;
-    let mut store = TuiStore::new_with_view_state_and_config(
+    let mut store = TuiStore::open(
         database,
         workspace,
         initial_view(saved),
         config.clone(),
+        RefreshScope::Shown,
     )
     .await?;
     crate::startup::mark("projection-ready");
@@ -3419,6 +3420,7 @@ async fn recovery_target(
 mod tests {
     use super::*;
     use aven_core::choices::TaskPriority;
+    use aven_core::query::TaskItemHydration;
     use aven_core::recurrence::RecurrenceSeriesState;
     use chrono::NaiveDate;
     use sqlx::ConnectOptions as _;
@@ -3759,6 +3761,62 @@ mod tests {
             row.activity.last(),
             Some(&("Created from CLI".to_string(), "10d ago".to_string()))
         );
+    }
+
+    /// The list must read as it does from a store that loads everything.
+    #[tokio::test]
+    async fn a_refresh_shows_the_selected_task_as_a_full_load_would() {
+        let (_directory, mut actor, mut replies) = actor("Selected").await;
+        actor.store.create_task(draft("Other"), None).await.unwrap();
+        let id = task_id(&actor, "Selected");
+        let pool = aven_core::test_support::pool(&actor.store.database());
+        sqlx::query(
+            "INSERT INTO conflicts(task_id, field, base_version, local_value, remote_value,
+             local_change_id, remote_change_id, variant_a, variant_b, created_at, resolved)
+             VALUES (?, 'title', NULL, 'a', 'b', NULL, 'remote', 'a', 'b', ?, 0)",
+        )
+        .bind(&id)
+        .bind(aven_core::ids::now())
+        .execute(&pool)
+        .await
+        .unwrap();
+        run(&mut actor, Command::LoadDetail(id.clone())).await;
+        run(&mut actor, Command::AddNote(id.clone(), "Seen".to_string())).await;
+        bodies(&mut replies);
+
+        let mut full = TuiStore::open(
+            actor.store.database(),
+            actor.store.active_workspace.clone(),
+            actor.store.view_state.clone(),
+            AppConfig::default(),
+            RefreshScope::Everything,
+        )
+        .await
+        .unwrap();
+        full.refresh(Some(&id)).await.unwrap();
+        let now = Local::now();
+        let mut expected = arranged_snapshot(&full, now, &actor.arrange);
+        let shown = arranged_snapshot(&actor.store, now, &actor.arrange);
+        let row = shown.row(&id).unwrap();
+        assert!(row.activity.len() > 1, "{:?}", row.activity);
+        assert!(
+            row.reason
+                .as_ref()
+                .is_some_and(|(label, _)| label.ends_with("conflict"))
+        );
+        expected.recent = shown.recent.clone();
+        assert!(shown == expected);
+
+        // Nothing the desktop loads itself or doesn't show was read.
+        let item = actor.store.tasks.iter().find(|item| item.task.id == id);
+        assert_eq!(item.unwrap().hydration, TaskItemHydration::Summary);
+        assert!(actor.store.recent_actions.is_empty());
+        run(&mut actor, Command::ShowView(TaskQuery::RecentActions)).await;
+        full.show_view_restoring(TaskQuery::RecentActions, &SelectionRestore::Default)
+            .await
+            .unwrap();
+        assert!(!full.recent_actions.is_empty());
+        assert_eq!(actor.store.recent_actions, full.recent_actions);
     }
 
     #[tokio::test]

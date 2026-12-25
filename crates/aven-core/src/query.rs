@@ -541,13 +541,26 @@ impl Database {
         workspace_id: &WorkspaceId,
         task_id: &TaskId,
     ) -> Result<Vec<RecentActionItem>> {
+        let display_refs = self.display_ref_context(workspace_id).await?;
+        self.task_activity_with_display_refs(workspace_id, task_id, &display_refs)
+            .await
+    }
+
+    /// Like [`Self::task_activity_for_task`], for a caller that makes several
+    /// reads and loads the display refs once.
+    #[doc(hidden)]
+    pub async fn task_activity_with_display_refs(
+        &self,
+        workspace_id: &WorkspaceId,
+        task_id: &TaskId,
+        display_refs: &DisplayRefContext,
+    ) -> Result<Vec<RecentActionItem>> {
         let mut conn = self.acquire_reader().await?;
-        let display_refs = DisplayRefContext::for_workspace(&mut conn, workspace_id).await?;
         Ok(task_activity_for_tasks_in_workspace(
             &mut conn,
             workspace_id,
             std::slice::from_ref(task_id),
-            &display_refs,
+            display_refs,
         )
         .await?
         .remove(task_id)

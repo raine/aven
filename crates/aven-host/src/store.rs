@@ -52,11 +52,10 @@ pub use types::SyncStatusCheck;
 pub use types::{
     ClosedTaskVisibility, ConflictTarget, DaemonService, DetailRevision, MainRowAnchor,
     MainRowIdentity, MainRowPosition, MainRowSelection, MutationMessage, RecurringSeriesViewState,
-    SearchPreview, SelectionRestore, SidebarEntry, SidebarEntryTarget, SidebarSection,
-    TaskFilterModifiers, TaskLayout, TaskListRenderMode, TaskOrder, TaskProjection,
+    RefreshScope, SearchPreview, SelectionRestore, SidebarEntry, SidebarEntryTarget,
+    SidebarSection, TaskFilterModifiers, TaskLayout, TaskListRenderMode, TaskOrder, TaskProjection,
     TaskProjectionOrigin, TaskQuery, TaskScope, TaskScopeTarget, TaskViewState, TuiDatabaseStats,
-    TuiSyncStatus, UndoPresentation, committed_mutation_error,
-    mutation_committed,
+    TuiSyncStatus, UndoPresentation, committed_mutation_error, mutation_committed,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use types::{DatabaseStatsPriorityCounts, DatabaseStatsStatusCounts};
@@ -85,6 +84,7 @@ fn absorb_task_detail(summary: &mut TaskListItem, detail: TaskListItem) {
 pub struct TuiStore {
     database: Database,
     app_config: AppConfig,
+    refresh_scope: RefreshScope,
     projection: TuiProjection,
     task_columns: Vec<crate::config::TaskColumnConfig>,
     derived: DerivedTaskProjections,
@@ -270,10 +270,28 @@ impl TuiStore {
         view_state: TaskViewState,
         app_config: AppConfig,
     ) -> Result<Self> {
+        Self::open(
+            database,
+            workspace,
+            view_state,
+            app_config,
+            RefreshScope::Everything,
+        )
+        .await
+    }
+
+    pub async fn open(
+        database: Database,
+        workspace: Workspace,
+        view_state: TaskViewState,
+        app_config: AppConfig,
+        refresh_scope: RefreshScope,
+    ) -> Result<Self> {
         let task_columns = app_config.tui.columns.clone();
         let mut store = Self {
             database,
             app_config,
+            refresh_scope,
             projection: TuiProjection::new(workspace, view_state),
             task_columns,
             derived: DerivedTaskProjections::default(),
@@ -698,6 +716,7 @@ impl TuiStore {
         let fallback_scope = match Box::pin(candidate.load(
             &self.database,
             &self.app_config,
+            self.refresh_scope,
             restore,
             recurrence_detail_id.as_ref(),
             fail_at,
@@ -818,6 +837,7 @@ impl TuiProjection {
         &mut self,
         database: &Database,
         app_config: &AppConfig,
+        scope: RefreshScope,
         restore: &SelectionRestore,
         recurrence_detail_id: Option<&aven_core::recurrence::RecurrenceSeriesId>,
         fail_at: Option<RefreshFailureStage>,
@@ -846,13 +866,15 @@ impl TuiProjection {
             )
             .await?;
         let display_refs = database.display_ref_context(&workspace_id).await?;
-        self.recent_actions = database
-            .list_recent_actions_with_display_refs(
-                &workspace_id,
-                project_scope.as_deref(),
-                &display_refs,
-            )
-            .await?;
+        if scope == RefreshScope::Everything || self.view_state.query == TaskQuery::RecentActions {
+            self.recent_actions = database
+                .list_recent_actions_with_display_refs(
+                    &workspace_id,
+                    project_scope.as_deref(),
+                    &display_refs,
+                )
+                .await?;
+        }
         inject_refresh_failure(fail_at, RefreshFailureStage::Tasks)?;
         if self.view_state.query == TaskQuery::Recurring {
             self.recurrence_series = database
@@ -895,7 +917,7 @@ impl TuiProjection {
         }
         self.load_epic_child_tasks(database, &display_refs).await?;
         self.prune_expanded_epic_ids();
-        self.ensure_restored_task_detail(database, restore, &display_refs)
+        self.load_restored_task(database, scope, restore, &display_refs)
             .await?;
         self.sync_status =
             config::load_sync_status(database, app_config, &self.sync_status).await?;
@@ -906,9 +928,10 @@ impl TuiProjection {
         Ok(fallback_scope)
     }
 
-    async fn ensure_restored_task_detail(
+    async fn load_restored_task(
         &mut self,
         database: &Database,
+        scope: RefreshScope,
         restore: &SelectionRestore,
         display_refs: &DisplayRefContext,
     ) -> Result<()> {
@@ -923,13 +946,27 @@ impl TuiProjection {
             | SelectionRestore::Anchor(_)
             | SelectionRestore::Index(_) => None,
         };
-        if let Some(task_id) = task_id {
-            let hydration = self
-                .ensure_task_details(database, std::slice::from_ref(task_id), Some(display_refs))
-                .await?;
-            let stale = hydration.stale_ids().cloned().collect::<Vec<_>>();
-            self.tasks.retain(|item| !stale.contains(&item.task.id));
+        let Some(task_id) = task_id else {
+            return Ok(());
+        };
+        if scope == RefreshScope::Shown {
+            // The row stays a summary, so a read of its details still loads them.
+            if let Some(item) = self.tasks.iter_mut().find(|item| item.task.id == *task_id) {
+                item.activity = database
+                    .task_activity_with_display_refs(
+                        &self.active_workspace.id,
+                        task_id,
+                        display_refs,
+                    )
+                    .await?;
+            }
+            return Ok(());
         }
+        let hydration = self
+            .ensure_task_details(database, std::slice::from_ref(task_id), Some(display_refs))
+            .await?;
+        let stale = hydration.stale_ids().cloned().collect::<Vec<_>>();
+        self.tasks.retain(|item| !stale.contains(&item.task.id));
         Ok(())
     }
 

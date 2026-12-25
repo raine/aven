@@ -671,6 +671,16 @@ pub struct TuiDatabaseStats {
     pub latest_updated_at: Option<String>,
 }
 
+/// What a refresh loads beyond the rows of the current view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshScope {
+    /// The selected task's details, and recent actions in every view.
+    Everything,
+    /// The selected task's activity, and recent actions only in their own
+    /// view. For a client that loads details itself.
+    Shown,
+}
+
 /// What the service manager says about the background service.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DaemonService {
