@@ -34,6 +34,11 @@ pub fn px(value: f32) -> Pixels {
     gpui::px(value * ZOOM.load(Ordering::Relaxed) as f32 / 1000.)
 }
 
+/// The length that [`px`] scales to `pixels`, for sums over unscaled heights.
+pub fn unscaled(pixels: Pixels) -> f32 {
+    f32::from(pixels) * 1000. / ZOOM.load(Ordering::Relaxed) as f32
+}
+
 /// The mark beside a task-entry token suggestion.
 pub fn token_icon(token: &crate::draft::Token, t: &Theme) -> gpui::AnyElement {
     use crate::draft::Token;

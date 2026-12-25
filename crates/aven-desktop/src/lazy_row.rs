@@ -1,7 +1,7 @@
 //! A list entry of known height, built only if it is painted.
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Style, Window, px, relative, size,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Style, Window, relative, size,
 };
 
 type Build = Box<dyn FnOnce(&mut Window, &mut App) -> AnyElement>;
@@ -16,11 +16,11 @@ pub struct LazyRow {
 
 impl LazyRow {
     pub fn new(
-        height: f32,
+        height: Pixels,
         build: impl FnOnce(&mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         Self {
-            height: px(height),
+            height,
             build: Some(Box::new(build)),
         }
     }

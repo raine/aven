@@ -73,12 +73,15 @@ const SECTION_HEIGHT: f32 = 32.8;
 const ROW_HEIGHT: f32 = 31.;
 const COMPACT_ROW_HEIGHT: f32 = 26.;
 
+/// The height of a task row before scaling. It scales to a whole number of
+/// pixels, so the rows GPUI lays out match the heights summed for scrolling.
 fn row_height() -> f32 {
-    if compact() {
+    let height = if compact() {
         COMPACT_ROW_HEIGHT
     } else {
         ROW_HEIGHT
-    }
+    };
+    unscaled(px(height).round())
 }
 const GLIDE_DURATION: Duration = Duration::from_millis(100);
 /// The farthest the highlight glides, enough for a neighbour across a section
@@ -657,6 +660,8 @@ impl Root {
     pub(crate) fn apply_scale(&mut self, cx: &mut Context<Self>) {
         set_scale(self.prefs.zoom, self.prefs.compact);
         self.rebuild(false, &[]);
+        // The entries stay the same but their heights do not.
+        self.list.remeasure();
         cx.notify();
     }
 
@@ -874,13 +879,13 @@ impl Root {
             self.list.remeasure_items(start..start);
             self.glide = None;
             if moved {
-                let scrolled = f32::from(top.offset_in_item)
+                let scrolled = unscaled(top.offset_in_item)
                     + self.items[..top.item_ix.min(self.items.len())]
                         .iter()
                         .map(Item::height)
                         .sum::<f32>();
                 if !self.session.motion.reduced() {
-                    let viewport = f32::from(self.list.viewport_bounds().size.height);
+                    let viewport = unscaled(self.list.viewport_bounds().size.height);
                     let motion = &mut self.session.motion;
                     self.list_motion =
                         self.list_motion
@@ -1276,7 +1281,7 @@ impl Root {
             .as_ref()
             .and_then(|id| self.item_of(id))
         {
-            let viewport = f32::from(self.list.viewport_bounds().size.height);
+            let viewport = unscaled(self.list.viewport_bounds().size.height);
             if viewport > 0. {
                 let offset =
                     selection_scroll_offset(&self.items, position, self.list_offset(), viewport);
@@ -1287,15 +1292,17 @@ impl Root {
         }
     }
 
-    /// Where a task's row sits in the list content, while it is laid out.
+    /// Where a task's row sits in the list content before scaling, while it is
+    /// laid out.
     fn row_top(&self, id: &TaskId) -> Option<f32> {
         let bounds = self.list.bounds_for_item(self.item_of(id)?)?;
         let viewport = self.list.viewport_bounds();
-        Some(f32::from(bounds.top() - viewport.top()) + self.list_offset())
+        Some(unscaled(bounds.top() - viewport.top()) + self.list_offset())
     }
 
+    /// How far the list is scrolled, before scaling like [`Item::height`].
     fn list_offset(&self) -> f32 {
-        -f32::from(self.list.scroll_px_offset_for_scrollbar().y)
+        -unscaled(self.list.scroll_px_offset_for_scrollbar().y)
     }
 
     /// Moves the highlight from the selected row, or from wherever it has
@@ -1305,7 +1312,7 @@ impl Root {
             self.glide = None;
             return;
         }
-        let viewport = f32::from(self.list.viewport_bounds().size.height);
+        let viewport = unscaled(self.list.viewport_bounds().size.height);
         let offset = self.list_offset();
         let moving = self.glide.filter(|glide| glide.live()).map(Glide::top_now);
         let trailing = moving.is_some();
@@ -1572,7 +1579,7 @@ impl Root {
             return self.render_item(ix, window, cx);
         }
         let this = cx.entity();
-        LazyRow::new(row_height(), move |window, cx| {
+        LazyRow::new(px(row_height()), move |window, cx| {
             this.update(cx, |this, cx| this.render_item(ix, window, cx))
         })
         .into_any_element()
@@ -2778,7 +2785,7 @@ impl Root {
         });
         let (glide_bg, glide_ring) = t.selection(window.is_window_active());
         let glide = self.glide.filter(|glide| glide.live()).map(|glide| {
-            let scrolled = f32::from(offset);
+            let scrolled = unscaled(offset);
             div().absolute().inset_0().overflow_hidden().child(
                 div()
                     .absolute()
@@ -3026,7 +3033,7 @@ fn selection_scroll_offset(items: &[Item], selected: usize, current: f32, viewpo
     target.clamp(0., (total - viewport).max(0.))
 }
 
-/// The list position `scrolled` pixels down `items`.
+/// The list position `scrolled` down `items`, before scaling.
 fn list_offset_at(items: &[Item], scrolled: f32) -> ListOffset {
     let mut top = 0.;
     for (item_ix, item) in items.iter().enumerate() {
@@ -3609,6 +3616,31 @@ mod tests {
             selection_scroll_offset(&items, 2, 0., 50.),
             bottom + 4. - 50.
         );
+    }
+
+    #[test]
+    fn rows_scale_to_whole_pixels_at_every_text_size() {
+        let id = TaskId::new();
+        let items: Vec<Item> = (0..200).map(|_| row(&id)).collect();
+        for (zoom, compact, expected) in [
+            (0.92, false, 29.),
+            (1., false, 31.),
+            (1.1, false, 34.),
+            (0.92, true, 24.),
+            (1., true, 26.),
+            (1.1, true, 29.),
+        ] {
+            set_scale(zoom, compact);
+            let height = f32::from(px(row_height()));
+            assert!((height - expected).abs() < 0.001, "{zoom}: {height}");
+            // The middle of a laid out row is the middle of that row here too.
+            let scrolled = unscaled(gpui::px(expected * 150.5));
+            let at = list_offset_at(&items, scrolled);
+            let within = f32::from(at.offset_in_item);
+            assert_eq!(at.item_ix, 150, "{zoom}");
+            assert!((within - expected / 2.).abs() < 0.05, "{zoom}: {within}");
+        }
+        set_scale(1., false);
     }
 
     #[test]
