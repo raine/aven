@@ -274,6 +274,9 @@ struct Row {
 struct Para {
     source_line: usize,
     marker: bool,
+    /// Whether the source line goes on in the next para, so the end of this one
+    /// is where that one starts.
+    wraps_on: bool,
     line_height: Pixels,
     start: usize,
     end: usize,
@@ -324,6 +327,59 @@ fn fit_columns(widths: &mut [Pixels], room: Pixels) {
     }
 }
 
+/// Shapes a code line, which starts at `left` and may be `wrap` wide. When it
+/// wraps, everything after its first row is a second piece `CODE_HANG` further
+/// in. Each piece comes with the offset and the left edge it starts at.
+fn shape_code_line(
+    range: Range<usize>,
+    left: Pixels,
+    wrap: Option<Pixels>,
+    mut shape: impl FnMut(Range<usize>, Option<Pixels>) -> Option<WrappedLine>,
+) -> Vec<(usize, Pixels, WrappedLine)> {
+    let Some(line) = shape(range.clone(), wrap) else {
+        return Vec::new();
+    };
+    let Some(boundary) = line.wrap_boundaries.first() else {
+        return vec![(range.start, left, line)];
+    };
+    let glyphs = &line.unwrapped_layout.runs[boundary.run_ix].glyphs;
+    let cut = range.start + glyphs[boundary.glyph_ix].index;
+    let rest = wrap.map(|wrap| (wrap - CODE_HANG).max(px(0.)));
+    let first = shape(range.start..cut, None).map(|line| (range.start, left, line));
+    let rest = shape(cut..range.end, rest).map(|line| (cut, left + CODE_HANG, line));
+    first.into_iter().chain(rest).collect()
+}
+
+/// The rows a shaped line wraps into, and the width of the widest. `start` is
+/// the line's offset in the text.
+fn wrapped_rows(
+    line: &WrappedLine,
+    start: usize,
+    top: Pixels,
+    line_height: Pixels,
+) -> (Vec<Row>, Pixels) {
+    let layout = &line.unwrapped_layout;
+    let breaks = line.wrap_boundaries.iter().map(|boundary| {
+        let glyph = &layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix];
+        (glyph.index, glyph.position.x)
+    });
+    let mut rows = Vec::with_capacity(line.wrap_boundaries.len() + 1);
+    let mut widest = px(0.);
+    let (mut from, mut x0, mut top) = (0, px(0.), top);
+    for (to, x1) in breaks.chain([(line.text.len(), layout.width)]) {
+        rows.push(Row {
+            start: start + from,
+            end: start + to,
+            x0,
+            top,
+        });
+        widest = widest.max(x1 - x0);
+        (from, x0) = (to, x1);
+        top += line_height;
+    }
+    (rows, widest)
+}
+
 struct TextLayout {
     paras: Vec<Para>,
     backdrops: Vec<(Bounds<Pixels>, Backdrop)>,
@@ -352,7 +408,9 @@ impl TextLayout {
         let para = self
             .paras
             .iter()
-            .find(|para| offset < para.end || (!para.marker && offset == para.end))
+            .find(|para| {
+                offset < para.end || (!para.marker && !para.wraps_on && offset == para.end)
+            })
             .or(self.paras.last())?;
         let row = para
             .rows
@@ -372,7 +430,8 @@ impl TextLayout {
     fn offset_in_row(para: &Para, row: &Row, x: Pixels, text: &str) -> usize {
         let x = x - para.left + row.x0;
         let index = para.line.unwrapped_layout.closest_index_for_x(x) + para.start;
-        let is_last_row = para.rows.last().is_some_and(|last| last.start == row.start);
+        let is_last_row =
+            !para.wraps_on && para.rows.last().is_some_and(|last| last.start == row.start);
         let index = if !is_last_row && index >= row.end {
             prev_char(text, row.end)
         } else {
@@ -824,7 +883,7 @@ impl Editor {
         else {
             return self.content.len();
         };
-        if row.end == para.end {
+        if row.end == para.end && !para.wraps_on {
             row.end
         } else {
             prev_char(&self.content, row.end)
@@ -1661,102 +1720,70 @@ impl Editor {
                         }
                     })
             };
-            let mut work: Vec<_> = laid
-                .into_iter()
-                .enumerate()
-                .map(|(column, (range, left, marker, wrap))| {
-                    (column, range, left, marker, wrap, source_top + row_pad)
-                })
-                .rev()
-                .collect();
-            while let Some((column, mut range, left, marker, wrap, para_top)) = work.pop() {
-                let mut line = shape_part(range.clone(), wrap, window);
-                // A wrapped code line hangs its later rows further in, behind a
-                // mark, so they don't pass for lines of their own.
-                if matches!(kind, Some(BlockKind::Code))
-                    && !marker
-                    && let Some(wrapped) = &line
-                    && let Some(boundary) = wrapped.wrap_boundaries.first()
-                {
-                    let glyphs = &wrapped.unwrapped_layout.runs[boundary.run_ix].glyphs;
-                    let cut = range.start + glyphs[boundary.glyph_ix].index;
-                    let next_top = para_top + height;
-                    work.push((
-                        column,
-                        cut..range.end,
-                        left + CODE_HANG,
-                        marker,
-                        wrap.map(|wrap| (wrap - CODE_HANG).max(px(0.))),
-                        next_top,
-                    ));
-                    backdrops.push((
-                        Bounds::from_corners(
-                            point(left + px(3.), next_top + (height * 0.2).round()),
-                            point(left + px(9.), next_top + (height * 0.55).round()),
-                        ),
-                        Backdrop::Hook,
-                    ));
-                    range = range.start..cut;
-                    line = shape_part(range.clone(), None, window);
-                }
-                let source = &text[range.clone()];
-                let start = range.start;
-                let end = range.end;
-                let Some(line) = line else {
-                    continue;
+            for (column, (range, left, marker, wrap)) in laid.into_iter().enumerate() {
+                let code = matches!(kind, Some(BlockKind::Code)) && !marker;
+                let pieces = if code {
+                    shape_code_line(range, left, wrap, |range, wrap| {
+                        shape_part(range, wrap, window)
+                    })
+                } else {
+                    let start = range.start;
+                    shape_part(range, wrap, window)
+                        .map(|line| (start, left, line))
+                        .into_iter()
+                        .collect()
                 };
-                let layout = &**line;
-                let mut left = left;
-                if let Some(BlockKind::Table(aligns)) = kind
-                    && column >= first_cell
-                    && layout.wrap_boundaries.is_empty()
-                    && let Some(inner) = wrap
-                {
-                    let room = (inner - layout.unwrapped_layout.width).max(px(0.));
-                    left += match aligns
-                        .get(column.wrapping_sub(first_cell))
-                        .copied()
-                        .unwrap_or(Align::Left)
+                let count = pieces.len();
+                let mut para_top = source_top + row_pad;
+                for (piece, (start, mut left, line)) in pieces.into_iter().enumerate() {
+                    if let Some(BlockKind::Table(aligns)) = kind
+                        && column >= first_cell
+                        && line.wrap_boundaries.is_empty()
+                        && let Some(inner) = wrap
                     {
-                        Align::Left => px(0.),
-                        Align::Center => (room / 2.).round(),
-                        Align::Right => room,
-                    };
-                }
-                let mut boundaries: Vec<usize> = layout
-                    .wrap_boundaries
-                    .iter()
-                    .map(|b| layout.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix].index)
-                    .collect();
-                boundaries.push(source.len());
-                let mut rows = Vec::with_capacity(boundaries.len());
-                let mut row_start = 0;
-                let mut row_top = para_top;
-                for boundary in boundaries {
-                    let x0 = layout.unwrapped_layout.x_for_index(row_start);
-                    let right = layout.unwrapped_layout.x_for_index(boundary) - x0;
-                    width = width.max(left + right);
-                    rows.push(Row {
-                        start: start + row_start,
-                        end: start + boundary,
-                        x0,
-                        top: row_top,
+                        let room = (inner - line.unwrapped_layout.width).max(px(0.));
+                        left += match aligns
+                            .get(column.wrapping_sub(first_cell))
+                            .copied()
+                            .unwrap_or(Align::Left)
+                        {
+                            Align::Left => px(0.),
+                            Align::Center => (room / 2.).round(),
+                            Align::Right => room,
+                        };
+                    }
+                    let (rows, widest) = wrapped_rows(&line, start, para_top, height);
+                    width = width.max(left + widest);
+                    // A mark in front of a code line's later rows keeps them
+                    // from passing for lines of their own.
+                    if piece > 0 {
+                        let mark = left - CODE_HANG;
+                        backdrops.extend(rows.iter().map(|row| {
+                            (
+                                Bounds::from_corners(
+                                    point(mark + px(3.), row.top + (height * 0.2).round()),
+                                    point(mark + px(9.), row.top + (height * 0.55).round()),
+                                ),
+                                Backdrop::Hook,
+                            )
+                        }));
+                    }
+                    let next_top = para_top + height * rows.len() as f32;
+                    bottom = bottom.max(next_top + row_pad);
+                    paras.push(Para {
+                        source_line: ix,
+                        marker,
+                        wraps_on: piece + 1 < count,
+                        line_height: height,
+                        start,
+                        end: start + line.text.len(),
+                        line: line.into(),
+                        rows,
+                        left,
+                        top: para_top,
                     });
-                    row_top += height;
-                    row_start = boundary;
+                    para_top = next_top;
                 }
-                bottom = bottom.max(row_top + row_pad);
-                paras.push(Para {
-                    source_line: ix,
-                    marker,
-                    line_height: height,
-                    start,
-                    end,
-                    line: line.into(),
-                    rows,
-                    left,
-                    top: para_top,
-                });
             }
             top = bottom;
             match kind {
@@ -2227,8 +2254,10 @@ impl Element for EditorElement {
             for (para, row) in layout.rows() {
                 let start = editor.selected.start.max(row.start);
                 let end = editor.selected.end.min(row.end);
-                let crosses_newline =
-                    !para.marker && editor.selected.end > para.end && row.end == para.end;
+                let crosses_newline = !para.marker
+                    && !para.wraps_on
+                    && editor.selected.end > para.end
+                    && row.end == para.end;
                 if start > end || (start == end && !crosses_newline) {
                     continue;
                 }
@@ -2576,5 +2605,143 @@ mod list_layout_tests {
         let mut roomy = [px(40.), px(60.)];
         super::fit_columns(&mut roomy, px(340.));
         assert_eq!(roomy, [px(40.), px(60.)]);
+    }
+}
+
+#[cfg(test)]
+mod code_wrap_tests {
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    use gpui::{NoopTextSystem, TextSystem, WindowTextSystem};
+
+    use super::*;
+
+    const LEFT: Pixels = px(10.);
+    const HEIGHT: Pixels = px(20.);
+    /// Every character is this wide, and those outside the BMP twice that.
+    const CELL: Pixels = px(6.);
+
+    /// Lays `text` out as one code line `wrap` wide. Also returns how many
+    /// bytes were shaped.
+    fn lay_out(text: &str, wrap: Pixels) -> (TextLayout, usize) {
+        let system = WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(NoopTextSystem))));
+        let shaped = RefCell::new(0);
+        let pieces = shape_code_line(0..text.len(), LEFT, Some(wrap), |range, wrap| {
+            *shaped.borrow_mut() += range.len();
+            let run = TextRun {
+                len: range.len(),
+                font: gpui::font(crate::kit::MONO),
+                color: transparent_black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            system
+                .shape_text(text[range].to_string().into(), px(10.), &[run], wrap, None)
+                .ok()
+                .map(|mut lines| lines.swap_remove(0))
+        });
+        let count = pieces.len();
+        let mut top = px(0.);
+        let mut paras = Vec::new();
+        for (piece, (start, left, line)) in pieces.into_iter().enumerate() {
+            let (rows, _) = wrapped_rows(&line, start, top, HEIGHT);
+            let para_top = top;
+            top += HEIGHT * rows.len() as f32;
+            paras.push(Para {
+                source_line: 0,
+                marker: false,
+                wraps_on: piece + 1 < count,
+                line_height: HEIGHT,
+                start,
+                end: start + line.text.len(),
+                line: line.into(),
+                rows,
+                left,
+                top: para_top,
+            });
+        }
+        let layout = TextLayout {
+            paras,
+            backdrops: Vec::new(),
+            line_height: HEIGHT,
+            height: top,
+            width: wrap,
+            is_placeholder: false,
+        };
+        (layout, shaped.into_inner())
+    }
+
+    #[test]
+    fn later_rows_share_one_indent_and_fill_the_width() {
+        let text = "x".repeat(200);
+        let (layout, _) = lay_out(&text, CELL * 20.);
+        let rows: Vec<_> = layout
+            .rows()
+            .map(|(para, row)| (para.left, row.start, row.end, row.top))
+            .collect();
+        assert_eq!(rows[0], (LEFT, 0, 20, px(0.)));
+        // The indent takes 16 of 120 pixels, which leaves room for 17 cells.
+        for (ix, row) in rows.iter().enumerate().skip(1) {
+            let start = 20 + (ix - 1) * 17;
+            let end = (start + 17).min(200);
+            assert_eq!(*row, (LEFT + CODE_HANG, start, end, HEIGHT * ix as f32));
+        }
+        assert_eq!(rows.last().unwrap().2, 200);
+    }
+
+    #[test]
+    fn a_line_that_fits_stays_in_one_piece() {
+        let (layout, shaped) = lay_out("short", CELL * 20.);
+        assert_eq!(layout.rows().count(), 1);
+        assert_eq!(layout.paras[0].left, LEFT);
+        assert!(!layout.paras[0].wraps_on);
+        assert_eq!(shaped, 5);
+    }
+
+    #[test]
+    fn shaping_grows_with_the_line_and_not_with_its_rows() {
+        for len in [1_000, 10_000] {
+            let (layout, shaped) = lay_out(&"x".repeat(len), CELL * 20.);
+            assert!(layout.rows().count() > len / 20);
+            assert_eq!(shaped, len * 2);
+        }
+    }
+
+    #[test]
+    fn offsets_and_positions_agree_across_wrapped_rows() {
+        let text = "{\"日本語\": \"żółć 🎉🎉\", \"key\": [1, 2, 3], ".repeat(6);
+        let (layout, _) = lay_out(&text, CELL * 24.);
+        assert!(layout.rows().count() > 4);
+        let mut covered = 0;
+        for (_, row) in layout.rows() {
+            assert_eq!(row.start, covered);
+            covered = row.end;
+        }
+        assert_eq!(covered, text.len());
+        // A click anywhere on the last character lands after it.
+        let last = prev_char(&text, text.len());
+        for (offset, ch) in text[..last].char_indices() {
+            let (para, row) = layout.locate(offset).unwrap();
+            assert!((row.start..row.end).contains(&offset), "{offset}");
+            let at = layout.position(offset);
+            assert_eq!(at.y, row.top);
+            assert!(at.x >= para.left);
+            // A click just right of a character's left edge lands before it.
+            let click = at + point(px(1.), HEIGHT / 2.);
+            assert_eq!(layout.offset_at(click, &text), offset, "{ch} at {offset}");
+        }
+        assert_eq!(layout.locate(text.len()).unwrap().1.end, text.len());
+    }
+
+    #[test]
+    fn the_first_break_belongs_to_the_row_after_it() {
+        let text = "x".repeat(60);
+        let (layout, _) = lay_out(&text, CELL * 20.);
+        assert_eq!(layout.position(20), point(LEFT + CODE_HANG, HEIGHT));
+        // Past the end of the first row, a click stays on that row.
+        let past = point(px(500.), px(1.));
+        assert_eq!(layout.offset_at(past, &text), 19);
     }
 }
