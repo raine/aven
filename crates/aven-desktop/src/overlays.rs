@@ -270,12 +270,7 @@ struct Lines {
 }
 
 impl Lines {
-    fn rank(
-        entries: &[Entry],
-        query: String,
-        read: Option<&dyn Fn(&str) -> Option<Entry>>,
-        create: bool,
-    ) -> Self {
+    fn rank(entries: &[Entry], query: String, read: Option<&Read>, create: bool) -> Self {
         let text = query.trim();
         let read = read
             .filter(|_| !text.is_empty())
@@ -499,7 +494,7 @@ impl Menu {
         if let Some(lines) = kept.as_ref().filter(current) {
             return lines.clone();
         }
-        let read = self.options.read.as_deref();
+        let read = self.options.read.as_ref();
         let create = self.options.create.is_some();
         let lines = Rc::new(Lines::rank(&self.entries, query, read, create));
         *kept = Some(lines.clone());
@@ -1470,8 +1465,8 @@ mod tests {
     use gpui::{Bounds, point, size};
 
     use super::{
-        Closeness, Entry, Lines, MENU_PADDING, Shown, TaskId, closeness, px, revealed_offset,
-        shortest_span, task_checked,
+        Closeness, Entry, Lines, MENU_PADDING, Rc, Read, Shown, TaskId, closeness, px,
+        revealed_offset, shortest_span, task_checked,
     };
 
     #[test]
@@ -1585,7 +1580,7 @@ mod tests {
     fn what_the_text_reads_as_leads_in_place_of_the_same_entry() {
         let entry = |label: &str| Entry::new(label, |_, _, _| {});
         let entries = [entry("Today"), entry("Tomorrow")];
-        let read = |text: &str| (text == "to").then(|| entry("Tomorrow"));
+        let read: Read = Rc::new(move |text| (text == "to").then(|| entry("Tomorrow")));
         let lines = Lines::rank(&entries, "to".to_string(), Some(&read), false);
         assert!(lines.shown == [Shown::Read, Shown::Item(0)]);
         let first = lines.entry(&entries, lines.shown[0]).unwrap();
