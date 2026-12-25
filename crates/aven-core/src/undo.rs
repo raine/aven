@@ -2,7 +2,7 @@ use crate::ids::{ProjectId, WorkspaceId};
 use crate::operations::{RecurrenceStructuralMutation, RecurrenceTaskMutation};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use sqlx::{Row, SqliteConnection};
 
 use crate::change_log::{ChangeEntity, ChangePayload, append_change, op_type};
@@ -11,7 +11,7 @@ use crate::db::{
     task_from_row,
 };
 use crate::error::CoreError;
-use crate::ids::{new_id, now};
+use crate::ids::{new_id, normalize_utc_timestamp, now};
 use crate::mutation::{apply_field_value_in_workspace, apply_project_id_in_workspace};
 use crate::operations::{
     ProjectMetadata, insert_project_metadata_change, set_project_metadata,
@@ -2109,6 +2109,9 @@ async fn restore_deleted_label(
     if exists > 0 {
         bail!("error undo-state-changed label={name}");
     }
+    // Imported labels may hold an instant in a form sync rejects.
+    let created_at = &normalize_utc_timestamp(created_at)
+        .with_context(|| format!("error invalid-timestamp value={created_at}"))?;
     sqlx::query("INSERT INTO labels(workspace_id, name, created_at) VALUES (?, ?, ?)")
         .bind(workspace_id)
         .bind(name)

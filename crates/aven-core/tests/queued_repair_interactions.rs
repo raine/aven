@@ -577,3 +577,44 @@ fn midnight_and_no_time_produce_the_same_occurrences() {
     }
     assert_eq!(late, 0);
 }
+
+#[tokio::test]
+async fn undoing_deletions_of_imported_rows_works_and_syncs() {
+    let temp = tempfile::tempdir().unwrap();
+    let device = Device::joined(&temp, "a").await;
+    let peer = Device::joined(&temp, "b").await;
+    let server = EncryptedSyncServer::new().await;
+    let (database, workspace) = (&device.database, &device.workspace);
+    let task = device.task("task").await;
+    let note = database
+        .add_note(workspace, &task, "note".into())
+        .await
+        .unwrap()
+        .note_id;
+    database.create_label(workspace, "home").await.unwrap();
+    for sql in [
+        "UPDATE labels SET created_at = '2026-01-01T00:00:00+00:00'",
+        "UPDATE notes SET created_at = '2026-01-01T00:00:00+00:00'",
+    ] {
+        assert_eq!(device.execute(sql).await, 1);
+    }
+
+    let undo = async || {
+        let undone = database.apply_latest_tui_undo(&workspace.id).await;
+        assert!(undone.unwrap().is_some());
+    };
+    database
+        .delete_label_with_tui_undo(workspace, "home")
+        .await
+        .unwrap();
+    undo().await;
+    database
+        .delete_note_with_tui_undo(workspace, &task, &note)
+        .await
+        .unwrap();
+    undo().await;
+
+    let label = device.rows("SELECT created_at FROM labels").await;
+    assert_eq!(label, ["2026-01-01T00:00:00.000000000Z"]);
+    assert_converged(&server, &[&device, &peer]).await;
+}
