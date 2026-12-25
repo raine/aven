@@ -68,10 +68,14 @@ pub fn read_image(path: &Path) -> Option<PendingImage> {
 
 /// The image a paste carries.
 pub fn pasted_image(pasted: PastedImage) -> Option<PendingImage> {
-    match pasted {
-        PastedImage::Path(path) => read_image(&path),
-        PastedImage::Bytes(image) => Some(storable("pasted.png".to_string(), image.bytes)),
-    }
+    let image = match pasted {
+        PastedImage::Path(path) => read_image(&path)?,
+        PastedImage::Bytes(image) => storable("pasted.png".to_string(), image.bytes),
+    };
+    Some(PendingImage {
+        pasted: true,
+        ..image
+    })
 }
 
 /// Aven stores PNG, JPEG, GIF and WebP. Other formats that decode here, such
@@ -90,10 +94,12 @@ fn storable(name: String, bytes: Vec<u8>) -> PendingImage {
                 .to_string_lossy()
                 .to_string(),
             bytes: Arc::new(png),
+            pasted: false,
         },
         None => PendingImage {
             name,
             bytes: Arc::new(bytes),
+            pasted: false,
         },
     }
 }
@@ -148,6 +154,18 @@ mod tests {
             assert!(is_image(Path::new(name)), "{name}");
         }
         assert!(!is_image(Path::new("notes.txt")));
+    }
+
+    #[test]
+    fn a_copied_file_counts_as_pasted_and_a_picked_one_does_not() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("a.png");
+        std::fs::write(&path, encoded(image::ImageFormat::Png)).unwrap();
+        assert!(!read_image(&path).unwrap().pasted);
+        assert!(pasted_image(PastedImage::Path(path)).unwrap().pasted);
+        let copied =
+            gpui::Image::from_bytes(gpui::ImageFormat::Png, encoded(image::ImageFormat::Png));
+        assert!(pasted_image(PastedImage::Bytes(copied)).unwrap().pasted);
     }
 
     #[test]

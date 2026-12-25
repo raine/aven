@@ -238,6 +238,7 @@ mod tests {
             images: vec![PendingImage {
                 name: "a.png".to_string(),
                 bytes: Arc::new(vec![1, 2, 3]),
+                pasted: true,
             }],
             ..Default::default()
         };
@@ -249,6 +250,12 @@ mod tests {
         let loaded = SavedDrafts::load(&path);
         assert_eq!(loaded, saved);
         assert_eq!(crate::draft::Draft::from(loaded.composer.unwrap()), draft);
+
+        std::fs::write(&path, r#"{"composer":{"images":[["a.png",[1]]]}}"#).unwrap();
+        let older = crate::draft::Draft::from(SavedDrafts::load(&path).composer.unwrap());
+        assert_eq!(older.images[0].name, "a.png");
+        assert!(!older.images[0].pasted);
+
         SavedDrafts::default().save(&path).unwrap();
         assert!(!path.exists());
     }

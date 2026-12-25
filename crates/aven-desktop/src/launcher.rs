@@ -1840,6 +1840,7 @@ mod tests {
             images: vec![PendingImage {
                 name: "a.png".to_string(),
                 bytes: Arc::new(vec![1]),
+                pasted: true,
             }],
         };
         let sent = payload.sent();

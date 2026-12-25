@@ -2,13 +2,14 @@ use crate::launch::{Catalog, LaunchEvent, LaunchJob};
 use crate::sync_ops::{SyncEvent, SyncRequest};
 use crate::toast::Toast;
 use anyhow::Result;
+use aven_core::attachments::ImageOptimizationPolicy;
 use aven_core::choices::{TaskPriority, TaskStatus};
 use aven_core::ids::TaskId;
 use aven_core::query::RecurrenceSeriesLifecycleFilter;
 use aven_core::recurrence::{RecurrenceSeriesId, RecurrenceSeriesState};
 use aven_core::sync::client::engine::LocalPhase;
 use aven_core::sync::client::keys::ProtectedStorage;
-use aven_host::config::{AppConfig, RemindersConfig};
+use aven_host::config::{AppConfig, ImageOptimizationConfig, RemindersConfig};
 use aven_host::store::{ConflictTarget, TaskQuery};
 use aven_host::sync::error_explanations::{self, ErrorAction, ErrorSurface};
 use std::collections::HashSet;
@@ -652,6 +653,25 @@ pub enum ChildGroup {
 pub struct PendingImage {
     pub name: String,
     pub bytes: Arc<Vec<u8>>,
+    /// Pasted rather than dropped or picked as a file, which the image
+    /// optimization setting tells apart.
+    pub pasted: bool,
+}
+
+impl PendingImage {
+    /// How `setting` has this image stored.
+    pub fn optimization(&self, setting: ImageOptimizationConfig) -> ImageOptimizationPolicy {
+        let optimize = if self.pasted {
+            setting.optimizes_pasted_images()
+        } else {
+            setting.optimizes_file_attachments()
+        };
+        if optimize {
+            ImageOptimizationPolicy::Optimize
+        } else {
+            ImageOptimizationPolicy::Preserve
+        }
+    }
 }
 
 /// A task as the composer submits it. `schedule` is the text the user typed, so

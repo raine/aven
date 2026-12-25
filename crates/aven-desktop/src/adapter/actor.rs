@@ -100,13 +100,17 @@ fn join_paused() -> Toast {
     Toast::info("Joining sync").detail("Local changes wait until synced tasks are downloaded")
 }
 
-pub(crate) fn attachment_input(image: &PendingImage, alt: String) -> AttachmentAddInput {
+pub(crate) fn attachment_input(
+    image: &PendingImage,
+    alt: String,
+    optimization_policy: ImageOptimizationPolicy,
+) -> AttachmentAddInput {
     AttachmentAddInput {
         filename: Some(image.name.clone()),
         alt_text: Some(alt).filter(|alt| !alt.is_empty()),
         declared_media_type: None,
         bytes: image.bytes.to_vec(),
-        optimization_policy: ImageOptimizationPolicy::Optimize,
+        optimization_policy,
         dedupe_existing: false,
     }
 }
@@ -1719,7 +1723,13 @@ impl Actor {
         }
     }
 
-    async fn add_image(&mut self, id: &TaskId, image: &PendingImage, alt: String) -> Result<()> {
+    async fn add_image(
+        &mut self,
+        id: &TaskId,
+        image: &PendingImage,
+        alt: String,
+        optimization: ImageOptimizationPolicy,
+    ) -> Result<()> {
         let blob_dir = self.blob_dir()?;
         let policy = self.config.local.attachment_lifecycle.policy();
         self.store
@@ -1731,7 +1741,7 @@ impl Actor {
                 Local::now().to_utc().to_rfc3339(),
                 TaskAttachmentAddInput {
                     attachment_id: new_id(),
-                    input: attachment_input(image, alt),
+                    input: attachment_input(image, alt, optimization),
                 },
             )
             .await?;
@@ -1739,7 +1749,8 @@ impl Actor {
     }
 
     /// Core keeps no way to change alt text, so the image is added again with the
-    /// new text and the old copy is removed.
+    /// new text and the old copy is removed. Its stored bytes are kept as they
+    /// are, whatever the optimization setting.
     async fn set_image_alt(&mut self, id: &TaskId, image: &str, alt: &str) -> Result<()> {
         let item = self
             .store
@@ -1756,8 +1767,15 @@ impl Actor {
         let pending = PendingImage {
             name: attachment.filename.clone().unwrap_or_default(),
             bytes: Arc::new(bytes),
+            pasted: false,
         };
-        self.add_image(id, &pending, alt.to_string()).await?;
+        self.add_image(
+            id,
+            &pending,
+            alt.to_string(),
+            ImageOptimizationPolicy::Preserve,
+        )
+        .await?;
         self.store.delete_attachment(image).await
     }
 
@@ -1814,11 +1832,13 @@ impl Actor {
         let completion = if task.images.is_empty() {
             self.store.create_task_completion(draft, None).await?
         } else {
+            let setting = self.config.local.image_optimization;
             let attachments = task
                 .images
                 .iter()
                 .map(|image| {
-                    PendingTaskAttachment::new(new_id(), attachment_input(image, String::new()))
+                    let input = attachment_input(image, String::new(), image.optimization(setting));
+                    PendingTaskAttachment::new(new_id(), input)
                 })
                 .collect();
             let blob_dir = self.blob_dir()?;
@@ -2124,7 +2144,9 @@ impl Actor {
                 Outcome::saved(Toast::done("Note deleted"))
             }
             Command::AddImage(id, image) => {
-                self.add_image(id, image, String::new()).await?;
+                let optimization = image.optimization(self.config.local.image_optimization);
+                self.add_image(id, image, String::new(), optimization)
+                    .await?;
                 Outcome::saved(Toast::done("Image added").subject(self.subject(id))).final_write()
             }
             Command::DeleteImage(id, image) => {
@@ -2367,6 +2389,7 @@ impl Actor {
             intake: self.config.agent.task_intake.clone(),
             blob_dir: self.blob_dir().unwrap_or_default(),
             policy: self.config.local.attachment_lifecycle.policy(),
+            image_optimization: self.config.local.image_optimization,
         };
         let replies = self.replies.clone();
         let request = self.handled;
@@ -5399,6 +5422,7 @@ mod tests {
         let pending = PendingImage {
             name: "chart.png".to_string(),
             bytes: Arc::new(png()),
+            pasted: false,
         };
         run(&mut actor, Command::AddImage(id.clone(), pending)).await;
         bodies(&mut replies);
@@ -5419,6 +5443,135 @@ mod tests {
         assert_eq!(detail.images[0].alt, "A chart");
     }
 
+    /// A PNG the optimizer makes smaller.
+    fn wasteful_png() -> Arc<Vec<u8>> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([255; 4]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        Arc::new(bytes.into_inner())
+    }
+
+    async fn only_attachment(actor: &Actor, id: &TaskId) -> aven_core::query::AttachmentMetadata {
+        let item = actor.store.load_task_item(id).await.unwrap().unwrap();
+        assert_eq!(item.attachments.len(), 1);
+        item.attachments[0].clone()
+    }
+
+    /// Whether an attached, a composed and a launched image are each stored
+    /// smaller than they came.
+    async fn optimizes(
+        actor: &mut Actor,
+        replies: &mut mpsc::UnboundedReceiver<Reply>,
+        pasted: bool,
+    ) -> [bool; 3] {
+        let bytes = wasteful_png();
+        let image = PendingImage {
+            name: "shot.png".to_string(),
+            bytes: bytes.clone(),
+            pasted,
+        };
+        let mut tasks = Vec::new();
+        for images in [Vec::new(), vec![image.clone()]] {
+            let task = NewTask {
+                images,
+                ..NewTask::titled("Pictured")
+            };
+            run(actor, Command::Create(Box::new(task))).await;
+            let created = bodies(replies).into_iter().find_map(|body| match body {
+                ReplyBody::Created(id) => Some(id),
+                _ => None,
+            });
+            tasks.push(created.expect("a created task"));
+        }
+        run(actor, Command::AddImage(tasks[0].clone(), image.clone())).await;
+
+        let job = LaunchJob {
+            id: 1,
+            mode: LaunchMode::Plain(launch::PlainTask {
+                title: "Launched".to_string(),
+                description: String::new(),
+                priority: TaskPriority::None,
+            }),
+            workspace: actor.store.active_workspace.key.clone(),
+            project: None,
+            labels: Vec::new(),
+            text: "Launched".to_string(),
+            images: vec![image],
+        };
+        run(actor, Command::Launch(Box::new(job))).await;
+        tasks.push(
+            reply_matching(replies, |body| match body {
+                ReplyBody::Launch(LaunchEvent::Created(created)) => Some(created.task),
+                _ => None,
+            })
+            .await,
+        );
+
+        let mut smaller = [false; 3];
+        for (smaller, id) in smaller.iter_mut().zip(&tasks) {
+            let stored = only_attachment(actor, id).await.byte_size;
+            *smaller = stored < bytes.len() as i64;
+        }
+        smaller
+    }
+
+    #[tokio::test]
+    async fn every_image_path_follows_the_optimization_setting_as_it_changes() {
+        let (dir, mut actor, mut replies) = actor("Existing").await;
+        assert_eq!(
+            optimizes(&mut actor, &mut replies, true).await,
+            [false; 3],
+            "images are stored as they come by default"
+        );
+
+        let path = dir.path().join("config.yaml");
+        actor.config_file = Some((path.clone(), None));
+        for (at, setting, pasted, file) in [
+            (1_000, "paste", true, false),
+            (2_000, "on", true, true),
+            (3_000, "off", false, false),
+        ] {
+            std::fs::write(&path, format!("local:\n  image_optimization: {setting}\n")).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(at))
+                .unwrap();
+            for (from_paste, expected) in [(true, pasted), (false, file)] {
+                assert_eq!(
+                    optimizes(&mut actor, &mut replies, from_paste).await,
+                    [expected; 3],
+                    "{setting}, pasted: {from_paste}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn changing_alt_text_keeps_the_stored_bytes() {
+        use aven_host::config::ImageOptimizationConfig;
+
+        let (_directory, mut actor, _replies) = actor("Stored").await;
+        let id = task_id(&actor, "Stored");
+        let image = PendingImage {
+            name: "shot.png".to_string(),
+            bytes: wasteful_png(),
+            pasted: true,
+        };
+        run(&mut actor, Command::AddImage(id.clone(), image)).await;
+        let before = only_attachment(&actor, &id).await;
+
+        actor.config.local.image_optimization = ImageOptimizationConfig::On;
+        let command =
+            Command::SetImageAlt(id.clone(), before.attachment_id, "A window".to_string());
+        run(&mut actor, command).await;
+        let after = only_attachment(&actor, &id).await;
+        assert_eq!(after.alt_text.as_deref(), Some("A window"));
+        assert_eq!(after.sha256, before.sha256);
+    }
+
     #[tokio::test]
     async fn a_created_task_keeps_its_pasted_images() {
         let (_directory, mut actor, mut replies) = actor("Other").await;
@@ -5426,6 +5579,7 @@ mod tests {
         task.images = vec![PendingImage {
             name: "pasted.png".to_string(),
             bytes: Arc::new(png()),
+            pasted: true,
         }];
         run(&mut actor, Command::Create(Box::new(task))).await;
         bodies(&mut replies);

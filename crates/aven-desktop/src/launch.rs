@@ -14,7 +14,7 @@ use aven_core::operations::{
 };
 use aven_core::workspaces::Workspace;
 use aven_host::attachments::lifecycle::LifecyclePolicy;
-use aven_host::config::TaskIntakeConfig;
+use aven_host::config::{ImageOptimizationConfig, TaskIntakeConfig};
 use aven_host::task_intake::{
     TaskIntakeContext, TaskIntakeImage, TaskIntakeResult, delivers_images,
     parsed_output_to_result_with_database, run_task_intake_command_with_images,
@@ -486,6 +486,7 @@ pub struct LaunchEnv {
     pub intake: TaskIntakeConfig,
     pub blob_dir: PathBuf,
     pub policy: LifecyclePolicy,
+    pub image_optimization: ImageOptimizationConfig,
 }
 
 /// A reply that is not one valid task.
@@ -653,7 +654,11 @@ async fn create(env: &LaunchEnv, job: &LaunchJob) -> Result<Created> {
             .iter()
             .map(|image| TaskAttachmentAddInput {
                 attachment_id: new_id(),
-                input: attachment_input(image, String::new()),
+                input: attachment_input(
+                    image,
+                    String::new(),
+                    image.optimization(env.image_optimization),
+                ),
             })
             .collect();
         database
@@ -1046,6 +1051,7 @@ mod tests {
         PendingImage {
             name: "shot.png".to_string(),
             bytes: Arc::new(png()),
+            pasted: true,
         }
     }
 
@@ -1125,6 +1131,7 @@ mod tests {
             },
             blob_dir: dir.path().join("blobs"),
             policy: aven_host::config::AttachmentLifecycleConfig::default().policy(),
+            image_optimization: ImageOptimizationConfig::Off,
         };
         (dir, env)
     }

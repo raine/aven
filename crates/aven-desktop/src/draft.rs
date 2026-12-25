@@ -470,6 +470,8 @@ pub struct SavedDraft {
     pub metadata: Vec<(String, String)>,
     pub is_epic: bool,
     pub images: Vec<(String, Vec<u8>)>,
+    /// Whether each of `images` was pasted. Missing entries were not.
+    pub pasted: Vec<bool>,
     pub replaces: Option<RecurrenceSeriesId>,
 }
 
@@ -490,6 +492,7 @@ impl From<&Draft> for SavedDraft {
                 .iter()
                 .map(|image| (image.name.clone(), image.bytes.to_vec()))
                 .collect(),
+            pasted: draft.images.iter().map(|image| image.pasted).collect(),
             replaces: draft.replaces.clone(),
         }
     }
@@ -510,9 +513,11 @@ impl From<SavedDraft> for Draft {
             images: saved
                 .images
                 .into_iter()
-                .map(|(name, bytes)| PendingImage {
+                .zip(saved.pasted.into_iter().chain(std::iter::repeat(false)))
+                .map(|((name, bytes), pasted)| PendingImage {
                     name,
                     bytes: bytes.into(),
+                    pasted,
                 })
                 .collect(),
             replaces: saved.replaces,
@@ -1043,6 +1048,7 @@ mod tests {
         draft.add_image(PendingImage {
             name: "card.png".to_string(),
             bytes: Arc::new(vec![1]),
+            pasted: true,
         });
         assert!(
             !draft.fill_from_notes(&notes, NewTask::titled("From notes")),
@@ -1177,6 +1183,7 @@ mod tests {
             images: vec![PendingImage {
                 name: "plant.png".to_string(),
                 bytes: Arc::new(vec![1]),
+                pasted: true,
             }],
             ..Draft::default()
         };
@@ -1224,6 +1231,7 @@ mod tests {
             images: vec![PendingImage {
                 name: "plant.png".to_string(),
                 bytes: Arc::new(vec![1]),
+                pasted: true,
             }],
             ..Draft::default()
         };
@@ -1284,6 +1292,7 @@ mod tests {
         draft.add_image(PendingImage {
             name: "receipt.png".to_string(),
             bytes: Arc::new(vec![1]),
+            pasted: true,
         });
         let problem = draft.task(&[]).unwrap_err();
         assert_eq!(problem, DraftProblem::RecurringAttachments);
@@ -1330,6 +1339,7 @@ mod tests {
         let image = PendingImage {
             name: "a.png".to_string(),
             bytes: Arc::new(vec![1]),
+            pasted: true,
         };
         let draft = Draft {
             title: "One".to_string(),
@@ -1370,6 +1380,7 @@ mod tests {
         let image = PendingImage {
             name: "a.png".to_string(),
             bytes: Arc::new(vec![1]),
+            pasted: true,
         };
         let mut draft = Draft::default();
         draft.add_image(image.clone());

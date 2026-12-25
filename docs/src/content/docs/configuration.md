@@ -204,8 +204,8 @@ Detection uses terminal markers such as `TERM_PROGRAM`, `TERM`, `KITTY_WINDOW_ID
 | Value | Behavior |
 | --- | --- |
 | `off` | Preserve images unless `attachment add --optimize` overrides it. This is the default. |
-| `paste` | Optimize pasted images and preserve CLI file attachments. |
-| `on` | Optimize pasted images and CLI file attachments unless `--no-optimize` overrides it. |
+| `paste` | Optimize pasted images. Preserve CLI file attachments and files dropped or picked in Desktop. |
+| `on` | Optimize every attached image unless `--no-optimize` overrides it. |
 
 Optimization applies only to PNG files. Aven preserves the original when optimization fails or does not reduce the file size, and validates any optimized file before storage. Cached previews are disposable, regenerate when needed, and are excluded from sync, backup, export, and import.
 
