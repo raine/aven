@@ -659,6 +659,8 @@ pub struct Editor {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     last_edit: Option<(EditKind, Instant)>,
+    /// Whether the editor has the focus in an active window.
+    focused: bool,
     caret_on: bool,
     blink_epoch: usize,
 }
@@ -679,9 +681,13 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
-        cx.on_focus(&focus, window, |this, _, cx| this.restart_blink(cx))
-            .detach();
+        cx.on_focus(&focus, window, |this, _, cx| {
+            this.focused = true;
+            this.restart_blink(cx);
+        })
+        .detach();
         cx.on_blur(&focus, window, |this, _, cx| {
+            this.focused = false;
             this.blink_epoch += 1;
             this.drag = None;
             if this.read_only {
@@ -731,6 +737,7 @@ impl Editor {
             undo: Vec::new(),
             redo: Vec::new(),
             last_edit: None,
+            focused: false,
             caret_on: true,
             blink_epoch: 0,
         }
@@ -742,7 +749,12 @@ impl Editor {
     }
 
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
-        self.read_only = read_only;
+        if self.read_only != read_only {
+            self.read_only = read_only;
+            if self.focused {
+                self.restart_blink(cx);
+            }
+        }
         cx.notify();
     }
 
@@ -881,6 +893,11 @@ impl Editor {
     fn restart_blink(&mut self, cx: &mut Context<Self>) {
         self.caret_on = true;
         self.blink_epoch += 1;
+        cx.notify();
+        // Read-only text shows no caret.
+        if self.read_only {
+            return;
+        }
         let epoch = self.blink_epoch;
         cx.spawn(async move |this, cx| {
             loop {
@@ -901,7 +918,6 @@ impl Editor {
             }
         })
         .detach();
-        cx.notify();
     }
 
     fn sanitize(&self, text: &str) -> String {
@@ -3430,5 +3446,52 @@ mod window_tests {
         assert_eq!(at(&mut stage, 1., 30.), 5);
         stage.host(|host, _, _| host.line_height = px(60.));
         assert_eq!(at(&mut stage, 1., 30.), 0);
+    }
+    #[test]
+    fn a_caret_blinks_only_where_text_can_be_edited() {
+        // How often half a caret's cycle passed in a while.
+        let blinks = |stage: &mut Stage| {
+            let mut blinks = 0;
+            let mut on = stage.editor(|editor, _, _| editor.caret_on);
+            for _ in 0..6 {
+                stage.cx.advance_clock(Duration::from_millis(530));
+                stage.cx.run_until_parked();
+                let now = stage.editor(|editor, _, _| editor.caret_on);
+                blinks += usize::from(std::mem::replace(&mut on, now) != now);
+            }
+            blinks
+        };
+        let focus = |stage: &mut Stage| {
+            stage.editor(|editor, window, cx| {
+                window.activate_window();
+                window.focus(&editor.focus, cx);
+            });
+            stage.draw();
+            stage.cx.run_until_parked();
+            assert!(stage.editor(|editor, _, _| editor.focused));
+        };
+
+        let mut stage = Stage::shown(SOURCE);
+        focus(&mut stage);
+        stage.editor(|editor, window, cx| editor.move_to(3, window, cx));
+        assert_eq!(blinks(&mut stage), 0);
+
+        let mut stage = Stage::new(|editor, _| editor);
+        assert_eq!(blinks(&mut stage), 0);
+        focus(&mut stage);
+        assert_eq!(blinks(&mut stage), 6);
+        stage.editor(|editor, _, cx| editor.set_read_only(true, cx));
+        assert_eq!(blinks(&mut stage), 0);
+        stage.editor(|editor, _, cx| editor.set_read_only(false, cx));
+        assert_eq!(blinks(&mut stage), 6);
+        stage.editor(|_, window, cx| window.blur(cx));
+        stage.draw();
+        stage.cx.run_until_parked();
+        assert_eq!(blinks(&mut stage), 0);
+        stage.editor(|editor, _, cx| {
+            editor.set_read_only(true, cx);
+            editor.set_read_only(false, cx);
+        });
+        assert_eq!(blinks(&mut stage), 0);
     }
 }
