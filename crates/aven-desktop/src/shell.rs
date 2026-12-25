@@ -26,9 +26,10 @@ use crate::adapter::{
 use crate::bounce::{Bounce, ListBounce};
 use crate::commands::view_name;
 use crate::composer::Composer;
-use crate::dialogs::Layer;
+use crate::dialogs::{Dialog, Layer};
 use crate::display::DisplayPop;
 use crate::draft::Draft;
+use crate::images::Previews;
 use crate::input::{Editor, EditorEvent, Mode};
 use crate::intro::Playback;
 use crate::kit::*;
@@ -444,6 +445,7 @@ pub struct Root {
     pub(crate) display: Option<DisplayPop>,
     pub(crate) composer: Entity<Composer>,
     pub(crate) dialog: Option<Layer>,
+    pub(crate) previews: Entity<Previews>,
     pub(crate) body: Entity<Editor>,
     pub(crate) body_edit: Option<BodyEdit>,
     /// The keys of a chord under way, for the hint bar.
@@ -582,6 +584,7 @@ impl Root {
             display: None,
             composer,
             dialog: None,
+            previews: Previews::new(cx),
             body,
             body_edit: None,
             chord: None,
@@ -2968,6 +2971,24 @@ impl Root {
         opacity
     }
 
+    /// Lets go of previews that neither the details nor the image viewer show.
+    /// The last task keeps its own until another one's details arrive, so
+    /// showing it again does not decode them again.
+    fn keep_previews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(detail) = &self.session.detail else {
+            return;
+        };
+        let viewer = match self.dialog.as_ref().map(|layer| &layer.dialog) {
+            Some(Dialog::Image { image, .. }) => Some(image),
+            _ => None,
+        };
+        let shown: Vec<_> = (detail.images.iter())
+            .chain(viewer)
+            .filter_map(|image| image.preview.as_ref())
+            .collect();
+        (self.previews).update(cx, |previews, cx| previews.keep(&shown, window, cx));
+    }
+
     fn split_handle(&self, split: Split, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .id(match split {
@@ -3287,6 +3308,7 @@ impl Root {
             window.on_next_frame(|_, _| crate::startup::mark("first-frame-ready"));
         }
         self.arm_toast(cx);
+        self.keep_previews(window, cx);
         self.focus_sync_page(window, cx);
         self.focus_update_phase(window, cx);
         self.sync_update_notes(window, cx);
@@ -3580,7 +3602,7 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
     use tokio::sync::mpsc;
 
-    use crate::adapter::{Byline, Group, Snapshot};
+    use crate::adapter::{Byline, Detail, Group, Image, Snapshot};
 
     /// The text size is shared by the whole process, so tests that measure with
     /// it take turns.
@@ -3766,6 +3788,89 @@ mod tests {
         cx.simulate_resize(size(px(1400.), px(400.)));
         run(cx, Duration::from_millis(100));
         assert_eq!(draws.get(), 1);
+    }
+
+    /// The decoded preview at `path`, if the window holds one.
+    fn preview(
+        root: &Entity<Root>,
+        path: &std::path::Path,
+        cx: &mut VisualTestContext,
+    ) -> Option<Arc<gpui::RenderImage>> {
+        cx.run_until_parked();
+        root.update(cx, |root, cx| root.previews.read(cx).held(path))
+    }
+
+    #[gpui::test]
+    fn previews_go_when_their_task_is_left(cx: &mut TestAppContext) {
+        let _turn = text_size();
+        let directory = tempfile::tempdir().unwrap();
+        let image = |name: &str| {
+            let path = directory.path().join(name);
+            image::RgbaImage::new(40, 30).save(&path).unwrap();
+            Image {
+                id: name.to_string(),
+                name: name.to_string(),
+                alt: String::new(),
+                preview: Some(path),
+            }
+        };
+        let (first, second) = (image("first.png"), image("second.png"));
+        let path = |image: &Image| image.preview.clone().unwrap();
+        let (root, cx) = window(cx, 2);
+        let show = |ix: usize, image: &Image, cx: &mut VisualTestContext| {
+            root.update(cx, |root, cx| {
+                let row = root.session.snapshot.tasks[ix].clone();
+                root.session.select(row.id.clone());
+                root.session.detail = Some(Detail {
+                    task_id: row.id.clone(),
+                    row,
+                    description: String::new(),
+                    available_at: None,
+                    due_on: None,
+                    project: String::new(),
+                    notes: Vec::new(),
+                    images: vec![image.clone()],
+                    epic: None,
+                    blocked_by: Vec::new(),
+                    blocks: Vec::new(),
+                    related: Vec::new(),
+                    metadata: Vec::new(),
+                    children: Vec::new(),
+                    conflicts: Vec::new(),
+                });
+                cx.notify();
+            });
+        };
+        show(0, &first, cx);
+        let drawn = preview(&root, &path(&first), cx).unwrap();
+        assert!(cx.update(|window, _| window.has_image_atlas_entry(&drawn)));
+
+        // Neither a refresh, the viewer nor details that load decode it again.
+        show(0, &first, cx);
+        root.update_in(cx, |root, window, cx| {
+            root.open_image(first.clone(), window, cx)
+        });
+        let same = preview(&root, &path(&first), cx).unwrap();
+        assert!(Arc::ptr_eq(&drawn, &same));
+        // Changing the view clears the selection until its list arrives.
+        root.update(cx, |root, cx| {
+            root.session.selected = None;
+            root.session.detail = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        show(0, &first, cx);
+        let same = preview(&root, &path(&first), cx).unwrap();
+        assert!(Arc::ptr_eq(&drawn, &same));
+
+        // The viewer keeps its image while it is open.
+        show(1, &second, cx);
+        assert!(preview(&root, &path(&second), cx).is_some());
+        assert!(preview(&root, &path(&first), cx).is_some());
+        root.update_in(cx, |root, window, cx| root.close_dialog(window, cx));
+        assert!(preview(&root, &path(&first), cx).is_none());
+        assert!(!cx.update(|window, _| window.has_image_atlas_entry(&drawn)));
+        assert!(preview(&root, &path(&second), cx).is_some());
     }
 
     fn section(name: &str) -> Item {

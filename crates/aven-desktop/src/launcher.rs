@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use accesskit::Role;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, Context, Entity, ExternalPaths, FontFeatures,
-    Global, ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit,
-    Pixels, SharedString, Subscription, SystemNotification, Transformation, Window,
+    Global, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels,
+    SharedString, Subscription, SystemNotification, Transformation, Window,
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, img,
     point, prelude::*, radians, relative, size, svg,
 };
@@ -20,7 +20,7 @@ use crate::adapter::{LauncherPrefs, PendingImage};
 use crate::app::with_root;
 use crate::draft::{CaretWord, Suggestion, Token, caret_word};
 use crate::hotkey::{self, HotKey, Shortcut};
-use crate::images::{pasted_image, read_image};
+use crate::images::{Picture, Thumbs, pasted_image, read_image};
 use crate::input::{Editor, EditorEvent, Mode, Tint};
 use crate::kit::*;
 use crate::launch::{
@@ -38,6 +38,8 @@ const MARGIN: f32 = 64.;
 /// Tall enough for the longest text, images and a menu under the footer.
 const WINDOW_HEIGHT: f32 = 640.;
 const LINE_HEIGHT: f32 = 26.;
+const THUMB_WIDTH: f32 = 64.;
+const THUMB_HEIGHT: f32 = 44.;
 const MAX_TEXT_HEIGHT: f32 = 156.;
 const MENU_MIN_WIDTH: f32 = 150.;
 const SUGGEST_WIDTH: f32 = 230.;
@@ -425,22 +427,6 @@ fn send_for(key: Key, ai: bool, agent: bool) -> Option<Send> {
     }
 }
 
-/// A thumbnail for image bytes GPUI can draw, by their magic numbers.
-fn preview(bytes: &[u8]) -> Option<Arc<gpui::Image>> {
-    let format = if bytes.starts_with(b"\x89PNG") {
-        ImageFormat::Png
-    } else if bytes.starts_with(&[0xff, 0xd8]) {
-        ImageFormat::Jpeg
-    } else if bytes.starts_with(b"GIF8") {
-        ImageFormat::Gif
-    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        ImageFormat::Webp
-    } else {
-        return None;
-    };
-    Some(Arc::new(gpui::Image::from_bytes(format, bytes.to_vec())))
-}
-
 /// The text that stands for `token` in launcher text.
 fn token_text(token: &Token) -> String {
     match token {
@@ -455,7 +441,8 @@ pub struct Launcher {
     workspace: Option<String>,
     project: Option<String>,
     labels: Vec<String>,
-    images: Vec<(PendingImage, Option<Arc<gpui::Image>>)>,
+    images: Vec<PendingImage>,
+    thumbs: Entity<Thumbs>,
     phase: Phase,
     menu: Option<Menu>,
     /// The highlighted suggestion.
@@ -515,14 +502,8 @@ impl Launcher {
             workspace: payload.workspace,
             project: payload.project,
             labels: payload.labels,
-            images: payload
-                .images
-                .into_iter()
-                .map(|image| {
-                    let shown = preview(&image.bytes);
-                    (image, shown)
-                })
-                .collect(),
+            images: payload.images,
+            thumbs: Thumbs::new(THUMB_WIDTH, THUMB_HEIGHT, cx),
             phase: Phase::Idle,
             menu: None,
             suggestion: 0,
@@ -609,7 +590,7 @@ impl Launcher {
             workspace: self.workspace.clone(),
             project: self.project.clone(),
             labels: self.labels.clone(),
-            images: self.images.iter().map(|(image, _)| image.clone()).collect(),
+            images: self.images.clone(),
         }
     }
 
@@ -637,6 +618,8 @@ impl Launcher {
         self.editor.update(cx, |editor, cx| editor.set_text("", cx));
         self.labels.clear();
         self.images.clear();
+        // A hidden window does not draw, so this cannot wait for that.
+        self.thumbs.update(cx, |thumbs, cx| thumbs.show(&[], cx));
         self.menu = None;
         self.ignored_cross_project = None;
         if matches!(self.phase, Phase::Error(_)) {
@@ -722,16 +705,10 @@ impl Launcher {
     }
 
     fn add_image(&mut self, image: PendingImage, cx: &mut Context<Self>) {
-        if self.drafting().is_some()
-            || self
-                .images
-                .iter()
-                .any(|(held, _)| held.bytes == image.bytes)
-        {
+        if self.drafting().is_some() || self.images.iter().any(|held| held.bytes == image.bytes) {
             return;
         }
-        let shown = preview(&image.bytes);
-        self.images.push((image, shown));
+        self.images.push(image);
         if matches!(self.phase, Phase::Error(_)) {
             self.phase = Phase::Idle;
         }
@@ -778,7 +755,7 @@ impl Launcher {
             project: reading.project.or(picked),
             labels: merged(&picked_labels, &reading.labels),
             text: agent_text(&text, &place),
-            images: self.images.iter().map(|(image, _)| image.clone()).collect(),
+            images: self.images.clone(),
         };
         self.menu = None;
         if how == Send::Review {
@@ -1124,7 +1101,13 @@ impl Launcher {
         cx.notify();
     }
 
-    fn render_thumbs(&self, cx: &mut Context<Self>, t: &Theme) -> impl IntoElement + use<> {
+    fn render_thumbs(&self, cx: &mut Context<Self>, t: &Theme) -> Option<gpui::Div> {
+        let attached: Vec<_> = self.images.iter().collect();
+        // Also with nothing attached, so sent and removed images are let go.
+        let pictures = (self.thumbs).update(cx, |thumbs, cx| thumbs.show(&attached, cx));
+        if pictures.is_empty() {
+            return None;
+        }
         let mut thumbs = div()
             .flex()
             .flex_wrap()
@@ -1132,14 +1115,15 @@ impl Launcher {
             .pl(px(50.))
             .pr(px(18.))
             .pb(px(14.));
-        for (ix, (image, shown)) in self.images.iter().enumerate() {
-            let face = match shown {
-                Some(shown) => img(shown.clone())
+        for (ix, (image, picture)) in self.images.iter().zip(pictures).enumerate() {
+            let face = match picture {
+                Picture::Decoding => div().into_any_element(),
+                Picture::Ready(picture) => img(picture)
                     .size_full()
                     .rounded(px(6.))
                     .object_fit(ObjectFit::Cover)
                     .into_any_element(),
-                None => small(Text::Caption)
+                Picture::Unreadable => small(Text::Caption)
                     .p(px(6.))
                     .text_color(t.muted)
                     .overflow_hidden()
@@ -1178,8 +1162,8 @@ impl Launcher {
                     .group("l-thumb")
                     .relative()
                     .flex_none()
-                    .w(px(64.))
-                    .h(px(44.))
+                    .w(px(THUMB_WIDTH))
+                    .h(px(THUMB_HEIGHT))
                     .rounded(px(6.))
                     .bg(t.raised)
                     .shadow(vec![t.inset_ring(t.line2)])
@@ -1188,7 +1172,7 @@ impl Launcher {
                     .child(remove),
             );
         }
-        thumbs
+        Some(thumbs)
     }
 
     fn pick_button(
@@ -1700,6 +1684,7 @@ impl Render for Launcher {
                         ),
                 )
             });
+        let thumbs = self.render_thumbs(cx, &t);
         let ring = t.inset_ring(t.tint_line);
         let panel = div()
             .id("launcher")
@@ -1733,9 +1718,7 @@ impl Render for Launcher {
                 }),
             )
             .child(main)
-            .when(!self.images.is_empty(), |panel| {
-                panel.child(self.render_thumbs(cx, &t))
-            })
+            .children(thumbs)
             .child(progress)
             .child(self.render_footer(cx, &t));
         let suggest =
@@ -1773,6 +1756,66 @@ impl Render for Launcher {
 mod tests {
     use super::*;
     use aven_core::choices::TaskPriority;
+    use gpui::TestAppContext;
+
+    fn screenshot() -> PendingImage {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(1512, 982)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        PendingImage {
+            name: "shot.png".to_string(),
+            bytes: Arc::new(bytes.into_inner()),
+            pasted: true,
+        }
+    }
+
+    #[gpui::test]
+    fn an_attached_image_draws_small_and_goes_once_sent(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            cx.set_global(Host::default());
+        });
+        let window = cx.open_window(size(px(788.), px(640.)), |window, cx| {
+            Launcher::new(Payload::default(), window, cx)
+        });
+        let image = screenshot();
+        let bytes = Arc::downgrade(&image.bytes);
+        let attached = [&image];
+        window
+            .update(cx, |launcher, _, cx| launcher.add_image(image.clone(), cx))
+            .unwrap();
+        cx.run_until_parked();
+        let picture = window
+            .update(cx, |launcher, _, cx| {
+                launcher
+                    .thumbs
+                    .update(cx, |thumbs, cx| thumbs.show(&attached, cx))
+            })
+            .unwrap()
+            .remove(0);
+        let Picture::Ready(picture) = picture else {
+            panic!("the image was not decoded");
+        };
+        assert_eq!(picture.size(0), size(128.into(), 88.into()));
+        let textured = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, _| window.has_image_atlas_entry(&picture))
+                .unwrap()
+        };
+        assert!(textured(cx));
+        window
+            .update(cx, |launcher, _, cx| {
+                launcher.clear(cx);
+                assert!(launcher.thumbs.read(cx).is_empty());
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!textured(cx));
+        drop(image);
+        assert!(bytes.upgrade().is_none());
+    }
 
     #[test]
     fn notification_tags_name_the_task_and_its_workspace() {
@@ -1784,14 +1827,6 @@ mod tests {
                 task: "01JABC".to_string(),
             })
         );
-    }
-
-    #[test]
-    fn previews_only_formats_gpui_draws() {
-        assert!(preview(b"\x89PNG\r\n\x1a\n....").is_some());
-        assert!(preview(&[0xff, 0xd8, 0xff, 0xe0]).is_some());
-        assert!(preview(b"RIFF\0\0\0\0WEBPVP8 ").is_some());
-        assert!(preview(b"\0\0\0\x18ftypheic").is_none());
     }
 
     #[test]

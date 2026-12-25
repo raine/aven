@@ -1202,6 +1202,7 @@ impl Root {
         let viewer = match &image.preview {
             Some(path) => viewer.child(
                 img(path.clone())
+                    .image_cache(&self.previews)
                     .size_full()
                     .rounded(px(RADIUS_SURFACE))
                     .object_fit(ObjectFit::ScaleDown),

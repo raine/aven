@@ -367,6 +367,7 @@ impl Root {
             thumbs = thumbs.child(match &image.preview {
                 Some(path) => thumb.child(
                     img(path.clone())
+                        .image_cache(&self.previews)
                         .size_full()
                         .rounded(px(RADIUS_CONTROL))
                         .object_fit(ObjectFit::Cover),
