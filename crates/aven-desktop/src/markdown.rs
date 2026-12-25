@@ -1,4 +1,5 @@
 //! Markdown as styled text, reading the same dialect as the terminal app.
+use std::collections::HashSet;
 use std::ops::Range;
 
 use linkify::{LinkFinder, LinkKind};
@@ -93,6 +94,8 @@ const IMAGE_LABEL: &str = "Image: ";
 #[derive(Default)]
 struct Writer {
     out: Rendered,
+    /// The line being written, which is how many newlines `out.text` holds.
+    line: usize,
     style: Style,
     /// The quotes around the next line, as indices into `out.quotes`.
     open_quotes: Vec<usize>,
@@ -127,16 +130,13 @@ struct Writer {
 }
 
 impl Writer {
-    fn line_count(&self) -> usize {
-        self.out.text.matches('\n').count()
-    }
-
     fn push(&mut self, text: &str, style: &Style) {
         if text.is_empty() {
             return;
         }
         let start = self.out.text.len();
         self.out.text.push_str(text);
+        self.line += text.matches('\n').count();
         if *style != Style::default() {
             let range = start..self.out.text.len();
             self.out.spans.push(Span {
@@ -150,10 +150,10 @@ impl Writer {
     fn next_line(&mut self, tight: bool) {
         if !self.out.text.is_empty() || !self.fresh {
             if tight {
-                let line = self.line_count();
-                self.out.tight.push(line);
+                self.out.tight.push(self.line);
             }
             self.out.text.push('\n');
+            self.line += 1;
         }
         self.fresh = true;
     }
@@ -164,12 +164,11 @@ impl Writer {
         }
         self.fresh = false;
         for &quote in &self.open_quotes {
-            let line = self.line_count();
             let lines = &mut self.out.quotes[quote].lines;
             if lines.start == lines.end {
-                lines.start = line;
+                lines.start = self.line;
             }
-            lines.end = line + 1;
+            lines.end = self.line + 1;
         }
         let start = self.out.text.len();
         let mut marker_start = start;
@@ -196,7 +195,7 @@ impl Writer {
         }
         if let Some(&depth) = self.items.last() {
             self.out.lists.push(ListLine {
-                line: self.line_count(),
+                line: self.line,
                 depth,
                 marker: marker_start..self.out.text.len(),
             });
@@ -204,12 +203,12 @@ impl Writer {
     }
 
     fn open_block(&mut self, kind: BlockKind) {
-        self.block = Some((self.line_count(), kind));
+        self.block = Some((self.line, kind));
     }
 
     fn close_block(&mut self) {
         if let Some((start, kind)) = self.block.take() {
-            let lines = start..self.line_count() + 1;
+            let lines = start..self.line + 1;
             self.out.blocks.push(Block { lines, kind });
         }
     }
@@ -611,11 +610,6 @@ fn loose_lists<'a>(events: impl Iterator<Item = &'a Event<'a>>) -> Vec<bool> {
     loose
 }
 
-/// The source line holding `offset`.
-fn line_of(source: &str, offset: usize) -> usize {
-    source[..offset].matches('\n').count()
-}
-
 pub fn render(source: &str) -> Rendered {
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
@@ -634,7 +628,8 @@ pub fn render(source: &str) -> Rendered {
                 // A blank line keeps a list apart from the paragraph above it.
                 if matches!(tag, Tag::List(_)) && writer.lists.is_empty() {
                     let above = source[..last_end].trim_end_matches(['\n', '\r']).len();
-                    if line_of(source, range.start) > line_of(source, above) + 1 {
+                    let between = source.get(above..range.start).unwrap_or_default();
+                    if between.matches('\n').count() > 1 {
                         writer.after_block = true;
                     }
                 }
@@ -663,9 +658,8 @@ pub fn render(source: &str) -> Rendered {
                 writer.next_line(false);
                 writer.start_text();
                 writer.push("───", &Style::default());
-                let line = writer.line_count();
                 writer.out.blocks.push(Block {
-                    lines: line..line + 1,
+                    lines: writer.line..writer.line + 1,
                     kind: BlockKind::Rule,
                 });
                 writer.after_block = true;
@@ -676,11 +670,11 @@ pub fn render(source: &str) -> Rendered {
     }
     // A list keeps close to the line before it, but not across a quote's edge.
     let Rendered { tight, quotes, .. } = &mut writer.out;
-    tight.retain(|line| {
-        !quotes
-            .iter()
-            .any(|quote| [quote.lines.start, quote.lines.end].contains(&(line + 1)))
-    });
+    let edges: HashSet<usize> = quotes
+        .iter()
+        .flat_map(|quote| [quote.lines.start, quote.lines.end])
+        .collect();
+    tight.retain(|line| !edges.contains(&(line + 1)));
     writer.out
 }
 

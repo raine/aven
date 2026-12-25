@@ -22,7 +22,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::images::{PastedImage, clipboard_image};
-use crate::markdown::{Align, Block, BlockKind, ListLine, Quote, Rendered, Span};
+use crate::markdown::{self, Align, Block, BlockKind, ListLine, Quote, Rendered, Span};
 use crate::theme::{Theme, theme};
 
 actions!(
@@ -632,6 +632,8 @@ pub struct Editor {
     enter_breaks: bool,
     takes_images: bool,
     content: String,
+    /// The Markdown that `content` was read from, until it changes.
+    markdown: Option<String>,
     placeholder: SharedString,
     /// Colours for stretches of the placeholder, which is otherwise faint.
     placeholder_tints: Vec<Tint>,
@@ -712,6 +714,7 @@ impl Editor {
             enter_breaks: false,
             takes_images: false,
             content: String::new(),
+            markdown: None,
             placeholder: placeholder.into(),
             placeholder_tints: Vec::new(),
             selected: 0..0,
@@ -789,6 +792,7 @@ impl Editor {
 
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.content = self.sanitize(text);
+        self.markdown = None;
         self.selected = self.content.len()..self.content.len();
         self.reversed = false;
         self.marked = None;
@@ -804,8 +808,20 @@ impl Editor {
         cx.notify();
     }
 
-    /// Shows Markdown already turned into styled text.
-    pub fn set_rendered(&mut self, rendered: Rendered, cx: &mut Context<Self>) {
+    /// Shows Markdown as styled text, leaving the editor alone if it does so
+    /// already.
+    pub fn show_markdown(&mut self, source: &str, cx: &mut Context<Self>) {
+        if self.markdown.as_deref() == Some(source) {
+            return;
+        }
+        let rendered = markdown::render(source);
+        if !self.shows(&rendered) {
+            self.set_rendered(rendered, cx);
+        }
+        self.markdown = Some(source.to_string());
+    }
+
+    fn set_rendered(&mut self, rendered: Rendered, cx: &mut Context<Self>) {
         self.set_text("", cx);
         // Kept as rendered: table cells are split by tabs, and the styles
         // point into this exact text.
@@ -819,7 +835,7 @@ impl Editor {
     }
 
     /// Whether this is what the editor shows already, down to its styling.
-    pub fn shows(&self, rendered: &Rendered) -> bool {
+    fn shows(&self, rendered: &Rendered) -> bool {
         self.content == rendered.text
             && self.spans == rendered.spans
             && self.tight == rendered.tight
@@ -1284,6 +1300,7 @@ impl Editor {
     }
 
     fn edited(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.markdown = None;
         self.autoscroll = true;
         self.goal_x = None;
         self.reversed = false;
@@ -3493,5 +3510,33 @@ mod window_tests {
             editor.set_read_only(false, cx);
         });
         assert_eq!(blinks(&mut stage), 0);
+    }
+    #[test]
+    fn markdown_is_read_again_only_when_it_or_the_text_changed() {
+        let mut stage = Stage::new(|editor, _| editor.read_only());
+        let mut show = |source: &str, before: fn(&mut Editor, &mut Context<Editor>)| {
+            stage.editor(|editor, _, cx| {
+                before(editor, cx);
+                editor.show_markdown(source, cx);
+                (
+                    editor.content.clone(),
+                    editor.spans.len(),
+                    editor.selected.clone(),
+                )
+            })
+        };
+        let shown = |text: &str, spans, selected| (text.to_string(), spans, selected);
+        assert_eq!(show("a **b**", |_, _| {}), shown("a b", 1, 3..3));
+        // Unread, so the missing style goes unnoticed.
+        let unstyle = show("a **b**", |editor, _| editor.spans.clear());
+        assert_eq!(unstyle, shown("a b", 0, 3..3));
+        assert_eq!(show("a __b__", |_, _| {}), shown("a b", 1, 3..3));
+        // Other Markdown for what shows already leaves the selection.
+        let select = show("a **b**", |editor, cx| editor.select_all_text(cx));
+        assert_eq!(select, shown("a b", 1, 0..3));
+        let empty = show("a **b**", |editor, cx| editor.set_text("", cx));
+        assert_eq!(empty, shown("a b", 1, 3..3));
+        assert_eq!(show("a **c**", |_, _| {}), shown("a c", 1, 3..3));
+        assert_eq!(show("", |_, _| {}), shown("", 0, 0..0));
     }
 }

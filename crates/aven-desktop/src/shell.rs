@@ -35,7 +35,6 @@ use crate::intro::Playback;
 use crate::kit::*;
 use crate::lazy_row::LazyRow;
 use crate::ledger::{LEDGER_BURST_HEIGHT, LEDGER_DAY_HEIGHT, LEDGER_ROW_HEIGHT};
-use crate::markdown;
 use crate::overlays::Menu;
 use crate::platform;
 use crate::session::{
@@ -1112,11 +1111,9 @@ impl Root {
             let moved = detail.description != edit.base;
             edit.incoming = moved.then(|| detail.description.clone());
         }
-        let rendered = markdown::render(&detail.description);
-        if !self.description.read(cx).shows(&rendered) {
-            self.description
-                .update(cx, |editor, cx| editor.set_rendered(rendered, cx));
-        }
+        self.description.update(cx, |editor, cx| {
+            editor.show_markdown(&detail.description, cx);
+        });
         let shown = self.note_views.iter().map(|(note, _)| note);
         if !shown.eq(detail.notes.iter()) {
             self.note_views = detail
@@ -1141,12 +1138,11 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Editor> {
-        let rendered = markdown::render(text);
         cx.new(|cx| {
             let mut editor = Editor::new(Mode::Multi, "", window, cx)
                 .read_only()
                 .paragraph_gap(px(8.));
-            editor.set_rendered(rendered, cx);
+            editor.show_markdown(text, cx);
             editor
         })
     }
