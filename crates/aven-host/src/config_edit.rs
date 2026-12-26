@@ -3,8 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use serde::Deserialize;
 
-use crate::config::{AppConfig, write_config_text};
+use crate::config::{AppConfig, ProjectOverrideConfig, write_config_text};
 
 const MANAGED_MARKER: &str = "# aven-managed project path mapping";
 
@@ -195,7 +196,7 @@ pub struct ProjectPathMappingEdit<'a> {
     pub move_existing: bool,
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ManagedProjectOverride {
     workspace_id: WorkspaceId,
@@ -203,6 +204,17 @@ struct ManagedProjectOverride {
     project: String,
     #[serde(default)]
     paths: Vec<PathBuf>,
+}
+
+/// The part of a config file that maps paths, without reading the rest.
+#[derive(Deserialize)]
+struct UnmanagedConfig {
+    project: Option<UnmanagedProject>,
+}
+
+#[derive(Deserialize)]
+struct UnmanagedProject {
+    overrides: Option<Vec<ProjectOverrideConfig>>,
 }
 
 pub fn check_project_path_write(path: &Path, edit: &ProjectPathMappingEdit<'_>) -> Result<()> {
@@ -219,11 +231,10 @@ pub fn add_project_path(path: &Path, edit: ProjectPathMappingEdit<'_>) -> Result
     let text = mark_scoped_project_overrides(&text);
     let (text, mut entries) = remove_managed_entries(&text)?;
     // Entries left after removing managed blocks must never be rewritten.
-    let unmanaged: serde_json::Value = serde_saphyr::from_str(&text)?;
-    if let Some(overrides) = unmanaged["project"]["overrides"].as_array() {
-        for value in overrides {
-            let entry: crate::config::ProjectOverrideConfig =
-                serde_json::from_value(value.clone())?;
+    let unmanaged: Option<UnmanagedConfig> = serde_saphyr::from_str(&text)?;
+    let project = unmanaged.and_then(|config| config.project);
+    if let Some(overrides) = project.and_then(|project| project.overrides) {
+        for entry in overrides {
             if entry.matches_workspace(Some(edit.workspace_id), Some(edit.workspace))
                 && entry
                     .paths
@@ -732,6 +743,36 @@ mod tests {
                 assert!(error.to_string().contains("unmanaged override"));
                 assert_eq!(fs::read_to_string(&config).unwrap(), original);
             }
+        }
+    }
+
+    #[test]
+    fn a_path_is_added_beside_keys_that_are_not_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.yaml");
+        let workspace_id: WorkspaceId = "0000000000000000".parse().unwrap();
+        let keys = "tui:\n  keys:\n    ~: quit\n    [g, j]: help\n    1: search\n";
+        for project in [
+            "",
+            "project:\n",
+            "project:\n  overrides:\n",
+            "project:\n  overrides: []\n",
+            "project:\n  overrides:\n    - project: other\n      paths: [/elsewhere]\n",
+        ] {
+            fs::write(&config, format!("{keys}{project}")).unwrap();
+            let edit = ProjectPathMappingEdit {
+                workspace_id: &workspace_id,
+                workspace: "default",
+                project: "app",
+                path: dir.path().to_path_buf(),
+                move_existing: false,
+            };
+            add_project_path(&config, edit).unwrap();
+            assert!(fs::read_to_string(&config).unwrap().starts_with(keys));
+            let parsed = AppConfig::load_from_path(&config).unwrap();
+            let added = parsed.project.overrides.last().unwrap();
+            assert_eq!(added.project_key(), "app");
+            assert_eq!(added.paths, [dir.path()]);
         }
     }
 
