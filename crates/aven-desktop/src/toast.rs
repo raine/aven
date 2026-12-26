@@ -354,6 +354,14 @@ impl Toasts {
         }
     }
 
+    /// Ends the toasts with this title, on screen or held.
+    pub fn withdraw(&mut self, title: &str, now: Instant) {
+        self.held.retain(|held| held.toast.title != title);
+        if self.current().is_some_and(|toast| toast.title == title) {
+            self.dismiss(now);
+        }
+    }
+
     pub fn set_paused(&mut self, pause: Pause, on: bool, now: Instant) {
         let was = self.paused();
         match pause {

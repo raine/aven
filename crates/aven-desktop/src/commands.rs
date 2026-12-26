@@ -1296,6 +1296,7 @@ impl Root {
             Entry::head("Task"),
             Entry::action("New task", NewTask, cx),
             Entry::action("Search tasks", OpenSearch, cx),
+            Entry::action("Undo", input::Undo, cx),
         ]);
         if let Some(row) = self.session.target_row() {
             entries.extend([
@@ -1304,16 +1305,26 @@ impl Root {
                 Entry::action("Choose status", ChangeStatus, cx),
                 Entry::action("Choose priority", ChangePriority, cx),
                 Entry::action("Edit schedule", EditAvailability, cx),
+                Entry::action("Edit due date", EditDue, cx),
                 Entry::action("Edit labels", EditLabels, cx),
                 Entry::action("Move to project", ChangeProject, cx),
                 Entry::action("Add blocker", AddBlocker, cx),
+                Entry::action("Remove blocker", RemoveBlocker, cx),
+                Entry::action("Jump to blocker", JumpToBlocker, cx),
                 Entry::action("Add related task", AddRelated, cx),
                 Entry::action("Edit metadata", EditMetadata, cx),
                 Entry::action("Add note", FocusNote, cx),
+                Entry::action("Paste image", PasteImage, cx),
+                Entry::action("Edit description", EditDescription, cx),
                 Entry::action("Rename task", RenameTask, cx)
                     .hint(shown(&EditTitle, cx).unwrap_or_default()),
                 Entry::action("Expand task", Expand, cx),
                 Entry::action("Add to epic", AddToEpic, cx),
+                Entry::action("Jump to epic", JumpToEpic, cx),
+                Entry::action("Focus epic tasks", FocusChild, cx),
+                Entry::action("Move to previous lane", LaneBack, cx),
+                Entry::action("Move to next lane", LaneOn, cx),
+                Entry::action("Mark or unmark task", ToggleMark, cx),
                 Entry::action("Publish as secret gist", PublishGist, cx),
             ]);
             entries.push(if row.deleted {
@@ -1324,17 +1335,41 @@ impl Root {
             entries.extend([
                 Entry::head("Copy"),
                 Entry::action("Copy ref", CopyRef, cx),
+                Entry::action("Copy ID", CopyId, cx),
                 Entry::action("Copy title", CopyTitle, cx),
+                Entry::action("Copy description", CopyDescription, cx),
+                Entry::action("Copy title and description", CopyTitleAndDescription, cx),
+                Entry::action("Copy notes", CopyNotes, cx),
                 Entry::action("Copy task as Markdown", CopyReport, cx),
             ]);
         }
         entries.extend([
+            Entry::head("List"),
             Entry::action("New epic", NewEpic, cx),
             Entry::action("Review tasks", ReviewTasks, cx),
             Entry::action("Mark all visible tasks", MarkVisible, cx),
             Entry::action("Clear marks", ClearMarks, cx),
+            Entry::action("Filter tasks", PickFilter, cx),
+            Entry::action("Filter by label", PickLabelFilter, cx),
+            Entry::action("Filter by priority", PickPriorityFilter, cx),
+            Entry::action("Filter by metadata", PickMetadataFilter, cx),
+            Entry::action("Show or hide deleted tasks", CycleDeleted, cx),
+            Entry::action("Clear filters", ClearFilters, cx),
+            Entry::action("Order tasks", PickOrder, cx),
             Entry::action("Group tasks", PickGroup, cx),
+            Entry::action("Switch between list and columns", ToggleLayout, cx),
+        ]);
+        if snapshot.view.query == TaskQuery::Recurring {
+            entries.push(Entry::action(
+                "Switch between recurring states",
+                CycleLifecycle,
+                cx,
+            ));
+        }
+        entries.extend([
             Entry::head("Go to"),
+            Entry::action("Choose project", PickProject, cx),
+            Entry::action("Choose workspace", PickWorkspace, cx),
         ]);
         for (query, name, _, _) in VIEWS {
             entries.push(Entry::action(format!("Go to {name}"), ShowView(query), cx));
@@ -1368,6 +1403,8 @@ impl Root {
             Entry::action("Sync now", SyncNow, cx),
             Entry::action("Open sync", OpenSync, cx),
             Entry::action("Settings", OpenSettings, cx),
+            Entry::action("Toggle sidebar", ToggleSidebar, cx),
+            Entry::action("Toggle inspector", ToggleDetails, cx),
             Entry::action(
                 if crate::theme::theme(cx).dark {
                     "Use light theme"

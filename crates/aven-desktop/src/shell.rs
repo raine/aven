@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use accesskit::Role;
 use aven_core::choices::TaskStatus;
 use aven_core::ids::TaskId;
+use aven_host::config::KeysConfig;
 use aven_host::store::TaskQuery;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle,
@@ -941,6 +942,9 @@ impl Root {
         if let Some((opened, previous)) = applied.opened {
             self.database_opened(opened, previous);
         }
+        if let Some(keys) = applied.keys {
+            self.replace_keys(&keys, window, cx);
+        }
         if applied.list {
             self.rebuild(applied.moved.is_some(), &applied.left);
             self.board
@@ -1268,6 +1272,41 @@ impl Root {
         if !handled {
             self.session
                 .show_toast(Toast::info("No command on that key"));
+        }
+        cx.notify();
+    }
+
+    /// Puts the config's keys in effect in place of those before them.
+    fn replace_keys(&mut self, keys: &KeysConfig, window: &mut Window, cx: &mut Context<Self>) {
+        // A sequence under way would run what the old keys meant. Losing focus
+        // ends it, and focus is back before the window draws or tells anyone.
+        if window.has_pending_keystrokes() {
+            let focus = window.focused(cx);
+            window.blur(cx);
+            if let Some(focus) = focus {
+                window.focus(&focus, cx);
+            }
+        }
+        self.chord = None;
+        Keymap::from_config(keys).install(cx);
+        self.report_keys(cx);
+    }
+
+    /// Lists the config's key entries that were ignored, in place of an earlier
+    /// such list.
+    pub(crate) fn report_keys(&mut self, cx: &mut Context<Self>) {
+        const TITLE: &str = "Some keys in config.yaml were ignored";
+        /// How many entries the toast has room for.
+        const LISTED: usize = 6;
+        let toasts = &mut self.session.toasts;
+        toasts.withdraw(TITLE, Instant::now());
+        let problems = &cx.global::<Keymap>().problems;
+        if !problems.is_empty() {
+            let mut detail = problems[..problems.len().min(LISTED)].join("\n");
+            if problems.len() > LISTED {
+                detail.push_str(&format!("\nand {} more", problems.len() - LISTED));
+            }
+            self.session.show_toast(Toast::error(TITLE).detail(detail));
         }
         cx.notify();
     }

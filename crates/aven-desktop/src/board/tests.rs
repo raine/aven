@@ -192,7 +192,7 @@ pub(crate) fn snapshot(count: usize) -> Snapshot {
 pub(crate) struct BoardWindow {
     pub(crate) cx: VisualTestContext,
     pub(crate) window: WindowHandle<Root>,
-    replies: mpsc::UnboundedSender<Reply>,
+    pub(crate) replies: mpsc::UnboundedSender<Reply>,
     pub(crate) requests: mpsc::UnboundedReceiver<Request>,
     _directory: tempfile::TempDir,
 }

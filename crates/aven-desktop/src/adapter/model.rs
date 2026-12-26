@@ -9,7 +9,7 @@ use aven_core::query::RecurrenceSeriesLifecycleFilter;
 use aven_core::recurrence::{RecurrenceSeriesId, RecurrenceSeriesState};
 use aven_core::sync::client::engine::LocalPhase;
 use aven_core::sync::client::keys::ProtectedStorage;
-use aven_host::config::{AppConfig, ImageOptimizationConfig, RemindersConfig};
+use aven_host::config::{AppConfig, ImageOptimizationConfig, KeysConfig, RemindersConfig};
 use aven_host::store::{ConflictTarget, TaskQuery};
 use aven_host::sync::error_explanations::{self, ErrorAction, ErrorSurface};
 use std::collections::HashSet;
@@ -971,6 +971,8 @@ pub enum ReplyBody {
     SyncArrived(usize),
     SyncEvent(SyncEvent),
     Settings(Box<SettingsData>),
+    /// The config's `desktop.keys` changed.
+    Keys(KeysConfig),
     /// The agent changed after settings were sent.
     Background(BackgroundStatus),
     /// Another database is open now, with how many tasks the last one held.

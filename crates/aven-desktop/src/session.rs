@@ -8,6 +8,7 @@ use aven_core::choices::{TaskPriority, TaskStatus};
 use aven_core::ids::TaskId;
 use aven_core::recurrence::RecurrenceSeriesId;
 use aven_core::sync::client::engine::Stage;
+use aven_host::config::KeysConfig;
 use aven_host::store::TaskQuery;
 use chrono::Local;
 use tokio::sync::mpsc::UnboundedSender;
@@ -174,6 +175,8 @@ pub struct Applied {
     pub left: Vec<TaskRow>,
     /// A database opened, with the one left behind.
     pub opened: Option<(KnownDatabase, Option<KnownDatabase>)>,
+    /// The config's keys, which changed.
+    pub keys: Option<KeysConfig>,
     /// The store has finished what a quit waits for.
     pub stopped: bool,
 }
@@ -1727,6 +1730,7 @@ impl Session {
             }
             ReplyBody::SyncArrived(changes) => self.motion.arrived(changes),
             ReplyBody::SyncEvent(event) => self.sync_event(event),
+            ReplyBody::Keys(keys) => applied.keys = Some(keys),
             ReplyBody::Settings(data) => {
                 // The agent's state comes only from Background replies.
                 let agent = self.settings_data.background.agent;

@@ -14,10 +14,31 @@ use gpui::{
 use crate::actions::*;
 use crate::input;
 
+mod remap;
+
 const OS: OperatingSystem = by_platform!(OperatingSystem::Mac, OperatingSystem::Linux);
 
 /// Symbols some layouts report as Shift and another key.
 const SHIFTED: [(&str, &str); 5] = [("!", "1"), (":", ";"), ("?", "/"), ("<", ","), (">", ".")];
+
+/// The keys that go by a name, besides the function keys.
+const NAMED: [&str; 15] = [
+    "enter",
+    "escape",
+    "tab",
+    "space",
+    "backspace",
+    "delete",
+    "insert",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+    "up",
+    "down",
+    "left",
+    "right",
+];
 
 const LIST: &str = "Aven && !TextInput && !Overlay && !Review && !Settings";
 
@@ -31,10 +52,7 @@ impl Key {
     pub fn parse(text: &str) -> Option<Self> {
         let strokes = text
             .split_whitespace()
-            .map(|stroke| {
-                let stroke = Keystroke::parse_with_os(stroke, OS).ok()?;
-                Some(symbol(stroke))
-            })
+            .map(stroke)
             .collect::<Option<Vec<_>>>()?;
         (!strokes.is_empty()).then_some(Self(strokes))
     }
@@ -47,8 +65,7 @@ impl Key {
     /// Whether the key has a use in a text field, unlike Cmd+K or F1.
     fn types(&self) -> bool {
         let Keystroke { modifiers, key, .. } = &self.0[0];
-        let function_key = key.len() > 1 && key.starts_with('f') && key[1..].parse::<u8>().is_ok();
-        !modifiers.platform && !modifiers.control && !function_key
+        !modifiers.platform && !modifiers.control && !is_function_key(key)
     }
 
     /// The spellings to bind, so that the key works on every layout.
@@ -77,6 +94,31 @@ impl Key {
         });
         (matches && !rest.is_empty()).then_some(rest)
     }
+}
+
+fn is_function_key(key: &str) -> bool {
+    (1..=24).any(|number| key == format!("f{number}"))
+}
+
+/// Reads one keystroke. GPUI takes any word for the name of a key, so the name
+/// and the modifiers are checked here.
+fn stroke(text: &str) -> Option<Keystroke> {
+    let start = match text.strip_suffix('-') {
+        Some(before) => before.len(),
+        None => text.rfind('-').map_or(0, |dash| dash + 1),
+    };
+    let (held, key) = text.split_at(start);
+    let key = key.to_ascii_lowercase();
+    let known = key.chars().count() == 1 || NAMED.contains(&&*key) || is_function_key(&key);
+    let modifier = |name: &str| {
+        let names = ["cmd", "ctrl", "alt", "shift"];
+        names.iter().any(|known| name.eq_ignore_ascii_case(known))
+    };
+    let held = held.is_empty() || held.strip_suffix('-')?.split('-').all(modifier);
+    if !known || !held {
+        return None;
+    }
+    Keystroke::parse_with_os(text, OS).ok().map(symbol)
 }
 
 /// The keystroke with Shift and a key written as the symbol they stand for.
@@ -153,6 +195,11 @@ enum Place {
 
 impl Place {
     fn context(self, key: &Key) -> Option<&'static str> {
+        // Elsewhere the start of a sequence could be a fixed key, which would
+        // then wait for the next key.
+        if key.0.len() > 1 {
+            return Some(LIST);
+        }
         match self {
             Self::List => Some(LIST),
             Self::Page => Some("Aven && !TextInput && !Overlay && !Review"),
@@ -396,6 +443,8 @@ fn defaults() -> Vec<Command> {
 #[derive(Clone)]
 pub struct Keymap {
     pub commands: Vec<Command>,
+    /// The config entries that were ignored, one line each.
+    pub problems: Vec<String>,
 }
 
 impl Global for Keymap {}
@@ -404,6 +453,7 @@ impl Default for Keymap {
     fn default() -> Self {
         Self {
             commands: defaults(),
+            problems: Vec::new(),
         }
     }
 }
@@ -498,7 +548,7 @@ pub fn stops_at_window(pressed: &Keystroke, cx: &App) -> bool {
     // The palette and Settings open from the menu bar over a popup menu too.
     let mut commands = cx.global::<Keymap>().commands.iter();
     let covers_text = commands.any(|command| {
-        let mut keys = command.keys.iter();
+        let mut keys = command.keys.iter().filter(|key| !key.types());
         command.place.covers_text() && keys.any(|key| key.0 == [pressed.clone()])
     });
     let bound = cx.all_bindings_for_input(std::slice::from_ref(pressed));

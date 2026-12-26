@@ -754,6 +754,9 @@ impl Actor {
         match AppConfig::load_from_path(&path) {
             Ok(config) => {
                 self.config = sync_ops::config_for(&self.database, &self.launch_path, &config);
+                if config.desktop.keys != self.launch_config.desktop.keys {
+                    self.send(ReplyBody::Keys(config.desktop.keys.clone()));
+                }
                 self.launch_config = config;
                 self.host_config.send_replace(hosted(&self.config));
                 true
@@ -5743,6 +5746,44 @@ mod tests {
             bodies(&mut replies).is_empty(),
             "an unchanged file sends nothing"
         );
+    }
+
+    #[tokio::test]
+    async fn edited_keys_reach_the_window_from_a_watch_or_a_request() {
+        let (dir, mut actor, mut replies) = actor("Existing").await;
+        let path = dir.path().join("config.yaml");
+        // A path that was never read counts as changed.
+        async fn keys(
+            actor: &mut Actor,
+            replies: &mut mpsc::UnboundedReceiver<Reply>,
+        ) -> Vec<usize> {
+            let bodies = bodies(replies).into_iter();
+            let sent = bodies.filter_map(|body| match body {
+                ReplyBody::Keys(keys) => Some(keys.entries.len() + keys.problems.len()),
+                _ => None,
+            });
+            actor.config_file.as_mut().unwrap().1 = None;
+            sent.collect()
+        }
+        actor.config_file = Some((path.clone(), None));
+        std::fs::write(&path, "desktop:\n  keys:\n    g p: none\n    g j:\n").unwrap();
+        actor.watch_config().await;
+        assert_eq!(keys(&mut actor, &mut replies).await, [2]);
+
+        std::fs::write(
+            &path,
+            "sync:\n  enabled: false\ndesktop:\n  keys:\n    g p: none\n    g j:\n",
+        )
+        .unwrap();
+        actor.watch_config().await;
+        assert!(
+            keys(&mut actor, &mut replies).await.is_empty(),
+            "an edit elsewhere says nothing about keys"
+        );
+
+        std::fs::write(&path, "{}\n").unwrap();
+        run(&mut actor, Command::LoadLauncher).await;
+        assert_eq!(keys(&mut actor, &mut replies).await, [0]);
     }
 
     #[tokio::test]

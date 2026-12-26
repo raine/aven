@@ -73,6 +73,7 @@ pub(crate) const HELP: [(&str, &[HelpLine]); 6] = [
         "Change",
         &[
             ("New task", &["add-task"], ""),
+            ("New epic", &["add-epic"], ""),
             ("Status", &["status-picker"], ", then i b t a d x"),
             ("Priority", &["edit-priority"], ", then n l m h u"),
             ("Done", &["toggle-done"], ""),
@@ -170,6 +171,9 @@ pub(crate) const HELP: [(&str, &[HelpLine]); 6] = [
             ("Markdown", &["copy-markdown"], ""),
             ("Secret gist", &["create-gist"], ""),
             ("Sync now", &["sync-now"], ""),
+            ("Sync", &["sync"], ""),
+            ("Theme", &["toggle-theme"], ""),
+            ("Review tasks", &["triage"], ""),
             ("Settings", &["settings"], ""),
             ("This help", &["help"], ""),
         ],
@@ -1378,9 +1382,10 @@ impl Root {
             );
             for (text, commands, then) in keys {
                 let mut key = cx.global::<Keymap>().help(commands);
-                if !key.is_empty() {
-                    key.push_str(then);
+                if key.is_empty() {
+                    continue;
                 }
+                key.push_str(then);
                 column = column.child(
                     div()
                         .flex()

@@ -1411,12 +1411,12 @@ fn toast_content(toast: &crate::toast::Toast, t: &Theme) -> (Div, Option<Div>) {
             .text_color(t.muted)
             .map(|el| {
                 if error {
-                    el.line_clamp(2)
+                    let lines = detail.lines().map(str::to_string);
+                    el.children(lines.map(|line| div().line_clamp(2).child(line)))
                 } else {
-                    el.truncate()
+                    el.truncate().child(detail)
                 }
             })
-            .child(detail)
     });
     (title, detail)
 }

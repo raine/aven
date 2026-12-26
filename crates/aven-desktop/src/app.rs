@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use aven_core::ids::TaskId;
-use aven_host::config::{AppConfig, config_file_path, resolve_db_path};
+use aven_host::config::{AppConfig, KeysConfig, config_file_path, resolve_db_path};
 #[cfg(target_os = "macos")]
 use aven_host::desktop_install::{self, Layout, MacSystem};
 use aven_host::notify::{self, Target};
@@ -301,6 +301,7 @@ fn start(
     ) else {
         return Ok(());
     };
+    let keys = config.desktop.keys.clone();
     let prefs = Prefs::path(&database);
     let runtime = tokio::runtime::Runtime::new()?;
     let launch = Launch {
@@ -320,7 +321,7 @@ fn start(
         let handle = runtime.handle().clone();
         app.on_reopen(show_window);
         app.run(move |cx: &mut App| {
-            prepare_app(cx);
+            prepare_app(&keys, cx);
             crate::updates::install(version, updates, automatic_checks, cx);
             open_setup(layout, handle, launch, saved, prefs, cx);
             cx.activate(true);
@@ -338,7 +339,7 @@ fn start(
     let raised = claim.raised.take();
     app.run(move |cx: &mut App| {
         crate::startup::mark("app-callback");
-        prepare_app(cx);
+        prepare_app(&keys, cx);
         crate::updates::install(version, updates, automatic_checks, cx);
         if let Some(opens) = clicked.as_deref().and_then(notified) {
             cx.global_mut::<NotifiedTask>().0 = Some(opens);
@@ -361,12 +362,12 @@ fn start(
 }
 
 /// What both windows need: fonts, theme, keys and menus.
-fn prepare_app(cx: &mut App) {
+fn prepare_app(keys: &KeysConfig, cx: &mut App) {
     load_fonts(cx);
     crate::startup::mark("fonts-ready");
     cx.set_global(Theme::dark());
     register_actions(cx);
-    Keymap::default().install(cx);
+    Keymap::from_config(keys).install(cx);
     follow_notifications(cx);
 }
 
@@ -548,6 +549,7 @@ fn open_main(
             cx.notify();
         });
     }
+    with_root(cx, |root, _, cx| root.report_keys(cx));
     if let Some(task) = cx.global_mut::<NotifiedTask>().0.take() {
         open_notified(task, cx);
     }

@@ -2,8 +2,10 @@ use std::collections::HashSet;
 
 use gpui::{Focusable, KeyContext, KeyDownEvent, PlatformInput, TestAppContext};
 
+use aven_host::config::{KeyEntry, KeysConfig};
+
 use super::*;
-use crate::adapter::{Detail, TaskRow};
+use crate::adapter::{Detail, Reply, ReplyBody, TaskRow};
 use crate::board::tests::{BoardWindow, snapshot};
 use crate::dialogs::HELP;
 
@@ -219,12 +221,12 @@ fn keys_read_as_the_platform_writes_them() {
 }
 
 #[test]
-fn the_help_lists_every_command_that_has_a_key() {
+fn the_help_lists_every_command() {
     let keymap = Keymap::default();
     let lines = HELP.iter().flat_map(|(_, lines)| lines.iter());
     let listed: HashSet<&str> = lines.flat_map(|line| line.1.iter().copied()).collect();
-    let bound = keymap.commands.iter().filter(|it| !it.keys.is_empty());
-    assert_eq!(listed, bound.map(|command| command.name).collect());
+    let commands = keymap.commands.iter();
+    assert_eq!(listed, commands.map(|command| command.name).collect());
     assert_eq!(
         keymap.help(&["search"]),
         by_platform!("⌘F or /", "Ctrl+F or /")
@@ -353,4 +355,330 @@ fn a_shortcut_after_the_start_of_a_sequence_runs_once(cx: &mut TestAppContext) {
     board
         .update(&mut window.cx, |root, _, _| assert!(root.menu.is_none()))
         .unwrap();
+}
+
+fn config(entries: &[(&str, &str)]) -> KeysConfig {
+    let entries = entries.iter().map(|(key, command)| KeyEntry {
+        key: key.to_string(),
+        command: command.to_string(),
+    });
+    KeysConfig {
+        entries: entries.collect(),
+        problems: Vec::new(),
+    }
+}
+
+/// The keys in effect that start with `start`, with their commands.
+fn under(keymap: &Keymap, start: &str) -> Vec<(String, &'static str)> {
+    let start = Key::parse(start).unwrap();
+    let commands = keymap.commands.iter();
+    commands
+        .flat_map(|command| command.keys.iter().map(move |key| (key, command.name)))
+        .filter(|(key, _)| key.0.starts_with(&start.0))
+        .map(|(key, name)| (key.label(), name))
+        .collect()
+}
+
+fn keys_of(keymap: &Keymap, name: &str) -> Vec<String> {
+    let keys = keymap.named(name).unwrap().keys.iter();
+    keys.map(Key::label).collect()
+}
+
+#[test]
+fn an_entry_changes_one_key_and_shows_first() {
+    let keymap = Keymap::from_config(&config(&[("g j", "scope-project"), ("g p", "none")]));
+    assert!(keymap.problems.is_empty());
+    let shortcut = by_platform!("⌘P", "Ctrl+P");
+    assert_eq!(keys_of(&keymap, "scope-project"), ["g j", shortcut]);
+
+    // It takes the key from its command, and the first of several is shown.
+    let keymap = Keymap::from_config(&config(&[("x", "toggle-theme"), ("d", "toggle-theme")]));
+    assert_eq!(keys_of(&keymap, "toggle-theme"), ["x", "d"]);
+    assert!(keys_of(&keymap, "toggle-canceled").is_empty());
+    assert_eq!(
+        keys_of(&keymap, "toggle-done"),
+        [by_platform!("⌘D", "Ctrl+D")]
+    );
+
+    // A default key of the same command moves to the front.
+    let keymap = Keymap::from_config(&config(&[("g p", "scope-project")]));
+    assert_eq!(keys_of(&keymap, "scope-project"), ["g p", shortcut]);
+}
+
+#[test]
+fn a_key_and_a_sequence_it_starts_replace_each_other() {
+    let keymap = Keymap::from_config(&config(&[("g", "first"), ("d j", "sync")]));
+    assert!(keymap.problems.is_empty());
+    assert_eq!(under(&keymap, "g"), [("g".to_string(), "first")]);
+    assert_eq!(under(&keymap, "d"), [("d j".to_string(), "sync")]);
+}
+
+#[test]
+fn an_unbound_prefix_keeps_only_the_bindings_under_it_in_either_order() {
+    let (none, bind) = (("g", "none"), ("g j", "scope-project"));
+    for entries in [[none, bind], [bind, none]] {
+        let keymap = Keymap::from_config(&config(&entries));
+        assert!(keymap.problems.is_empty(), "{:?}", keymap.problems);
+        assert_eq!(under(&keymap, "g"), [("g j".to_string(), "scope-project")]);
+    }
+    let keymap = Keymap::from_config(&config(&[("shift-1", "search"), ("!", "none")]));
+    assert!(keymap.problems.is_empty());
+    assert_eq!(under(&keymap, "!"), [("!".to_string(), "search")]);
+}
+
+#[test]
+fn the_shorter_of_two_overlapping_bindings_is_reported_and_changes_nothing() {
+    let (short, long) = (("g", "first"), ("g j", "scope-project"));
+    for entries in [[short, long], [long, short]] {
+        let keymap = Keymap::from_config(&config(&entries));
+        assert_eq!(
+            keymap.problems,
+            ["`g`: another entry, `g j`, starts with this key"]
+        );
+        assert!(under(&keymap, "g").contains(&("g a".to_string(), "scope-all")));
+        assert!(under(&keymap, "g").contains(&("g j".to_string(), "scope-project")));
+    }
+}
+
+#[test]
+fn bad_entries_are_reported_and_the_rest_apply() {
+    let mut config = config(&[
+        (secondary!("q"), "search"),
+        (secondary!("w"), "none"),
+        ("g f11", by_platform!("nothing-here", "search")),
+        ("g z", "no-such-command"),
+        ("entr", "search"),
+        ("hyper-x", "search"),
+        ("ctrl-", "search"),
+        ("shift", "search"),
+        ("a->b", "search"),
+        ("", "search"),
+        ("t shift-d", "first"),
+        ("t D", "sync"),
+        ("g j", "scope-project"),
+    ]);
+    config.problems.push("`x`: from the file".to_string());
+    let keymap = Keymap::from_config(&config);
+    assert_eq!(keymap.problems.len(), 12, "{:#?}", keymap.problems);
+    let about = |key: &str| {
+        let start = format!("`{key}`: ");
+        let mut problems = keymap.problems.iter();
+        problems
+            .find_map(|problem| problem.strip_prefix(&start))
+            .unwrap()
+    };
+    assert_eq!(about(secondary!("q")), "this key cannot be changed");
+    assert_eq!(about(secondary!("w")), "this key cannot be changed");
+    assert_eq!(about("g z"), "there is no command named no-such-command");
+    assert_eq!(about("entr"), "this is not a key");
+    assert_eq!(about("t D"), "another entry has the same key");
+    assert_eq!(keys_of(&keymap, "scope-project")[0], "g j");
+    assert_eq!(keys_of(&keymap, "first")[0], "t D");
+}
+
+#[test]
+fn keys_read_in_every_documented_form() {
+    for key in [
+        "1",
+        "-",
+        "ctrl--",
+        "ctrl-1",
+        "alt-x",
+        "F2",
+        "f24",
+        "PageUp",
+        "ctrl-alt-shift-tab",
+        "ä",
+        "g >",
+    ] {
+        assert!(Key::parse(key).is_some(), "{key}");
+    }
+    for key in ["f0", "f01", "f25", "fn-a", "ctrl+p", "-a", "ctrl--a", "esc"] {
+        assert!(Key::parse(key).is_none(), "{key}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_skips_cmd_entries_without_a_message() {
+    let entries = [
+        ("cmd-p", "none"),
+        ("cmd-q", "search"),
+        ("g cmd-j", "no-such-command"),
+        ("j", "none"),
+    ];
+    let keymap = Keymap::from_config(&config(&entries));
+    assert!(keymap.problems.is_empty(), "{:?}", keymap.problems);
+    assert_eq!(keys_of(&keymap, "scope-project"), ["Ctrl+P", "g p"]);
+    assert_eq!(keys_of(&keymap, "move-down"), ["↓", "]"]);
+}
+
+#[gpui::test]
+fn two_spellings_unbind_the_same_key(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        for spelling in ["t D", "t shift-d"] {
+            Keymap::from_config(&config(&[(spelling, "none")])).install(cx);
+            assert!(runs("t shift-d", &["Aven"], cx).is_empty());
+        }
+        for spelling in ["!", "shift-1"] {
+            Keymap::from_config(&config(&[(spelling, "none")])).install(cx);
+            assert!(runs("!", &["Aven"], cx).is_empty());
+            assert!(runs("shift-1", &["Aven"], cx).is_empty());
+            assert!(runs("shift-1", &["Aven Review"], cx)[0].partial_eq(&ReviewPriority));
+        }
+    });
+}
+
+/// Fixed keys win over a command moved onto them, and never wait for a
+/// sequence that starts with them.
+#[gpui::test]
+fn moved_commands_leave_fixed_keys_alone(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let entries = [
+            ("d", "toast-action"),
+            ("escape", "sync-now"),
+            ("a", "help"),
+            ("ctrl-c", "command"),
+            ("ctrl-a", "add-task"),
+        ];
+        Keymap::from_config(&config(&entries)).install(cx);
+        let first = |keys: &str, places: &[&str]| runs(keys, places, cx).remove(0);
+        assert!(first("d", &["Aven Review"]).partial_eq(&ReviewDecide('d')));
+        assert!(first("escape", &["Aven Settings"]).partial_eq(&CloseSettings));
+        assert!(first("a", &["Welcome"]).partial_eq(&FocusWelcome));
+        let text = &["Aven", "TextInput"];
+        #[cfg(target_os = "linux")]
+        assert!(first("ctrl-c", text).partial_eq(&input::Copy));
+        assert_eq!(
+            first("ctrl-a", text).name().split(':').next(),
+            Some("text_input")
+        );
+
+        let entries = [
+            ("d d", "toast-action"),
+            ("escape x", "sync-now"),
+            ("a b", "help"),
+            ("ctrl-a x", "command"),
+            ("ctrl-e x", "add-task"),
+        ];
+        Keymap::from_config(&config(&entries)).install(cx);
+        // `runs` fails on a key that waits.
+        runs("d", &["Aven Review"], cx);
+        runs("escape", &["Aven Settings"], cx);
+        runs("a", &["Welcome"], cx);
+        runs("ctrl-a", text, cx);
+        runs("ctrl-e", text, cx);
+    });
+}
+
+fn send_keys(window: &mut BoardWindow, entries: &[(&str, &str)]) {
+    let body = ReplyBody::Keys(config(entries));
+    window.replies.send(Reply { request: 0, body }).unwrap();
+    window.cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_reload_replaces_every_key_and_ends_a_sequence(cx: &mut TestAppContext) {
+    let mut window = BoardWindow::open(snapshot(2), 1200., cx);
+    let board = window.window;
+    let opens_menu = |window: &mut BoardWindow, keys: &str| {
+        window.cx.simulate_keystrokes(keys);
+        let open = board
+            .update(&mut window.cx, |root, _, _| root.menu.is_some())
+            .unwrap();
+        window.cx.simulate_keystrokes("escape");
+        open
+    };
+    assert!(opens_menu(&mut window, "g p"));
+
+    window.cx.simulate_keystrokes("g");
+    let entries = [("g j", "scope-project"), (secondary!("p"), "none")];
+    send_keys(&mut window, &entries);
+    window
+        .cx
+        .update(|window, _| assert!(!window.has_pending_keystrokes()));
+    // `g` is gone, so this `p` and `j` stand alone.
+    assert!(!opens_menu(&mut window, "p"));
+    assert!(!opens_menu(&mut window, "j"));
+    assert!(opens_menu(&mut window, "g j"));
+    assert!(!opens_menu(&mut window, secondary!("p")));
+
+    // Text keys still work, in the field that had focus.
+    let note = board
+        .update(&mut window.cx, |root, window, cx| {
+            root.details_open = true;
+            let row = root.session.target_row().unwrap().clone();
+            root.session.detail = Some(detail(row));
+            window.focus(&root.note.focus_handle(cx), cx);
+            cx.notify();
+            root.note.clone()
+        })
+        .unwrap();
+    window.cx.run_until_parked();
+    window.cx.simulate_input("ab");
+    send_keys(&mut window, &[]);
+    window.cx.simulate_keystrokes("backspace");
+    window.cx.simulate_input("g");
+    let text = note.read_with(&window.cx, |note, _| note.text().to_string());
+    assert_eq!(text, "ag");
+
+    board
+        .update(&mut window.cx, |root, window, cx| {
+            window.focus(&root.focus.clone(), cx)
+        })
+        .unwrap();
+    window.cx.run_until_parked();
+    assert!(opens_menu(&mut window, "g p"));
+    assert!(opens_menu(&mut window, secondary!("p")));
+    assert!(!opens_menu(&mut window, "g j"));
+}
+
+#[gpui::test]
+fn ignored_entries_share_a_toast_until_they_are_fixed(cx: &mut TestAppContext) {
+    let mut window = BoardWindow::open(snapshot(2), 1200., cx);
+    let board = window.window;
+    let shown = |window: &mut BoardWindow| {
+        let toast = board.update(&mut window.cx, |root, _, _| root.session.toast().cloned());
+        toast.unwrap().and_then(|toast| toast.detail)
+    };
+    send_keys(&mut window, &[("g z", "nothing"), ("entr", "search")]);
+    let detail = shown(&mut window).unwrap();
+    assert_eq!(detail.lines().count(), 2, "{detail}");
+    send_keys(&mut window, &[("g z", "nothing")]);
+    assert_eq!(shown(&mut window).unwrap().lines().count(), 1);
+    send_keys(&mut window, &[("g z", "search")]);
+    assert_eq!(shown(&mut window), None);
+}
+
+#[gpui::test]
+fn unbound_commands_run_from_the_palette(cx: &mut TestAppContext) {
+    let mut window = BoardWindow::open(snapshot(2), 1200., cx);
+    let board = window.window;
+    send_keys(&mut window, &[(secondary!("i"), "none"), ("g d", "none")]);
+    let open = |window: &mut BoardWindow| {
+        board
+            .update(&mut window.cx, |root, _, _| root.details_open)
+            .unwrap()
+    };
+    let before = open(&mut window);
+    window.cx.simulate_keystrokes("g d");
+    window.cx.simulate_keystrokes(secondary!("i"));
+    assert_eq!(open(&mut window), before);
+    window.cx.simulate_keystrokes(":");
+    window.cx.simulate_input("toggle inspector");
+    window.cx.simulate_keystrokes("enter");
+    window.cx.run_until_parked();
+    assert_ne!(open(&mut window), before);
+}
+
+#[gpui::test]
+fn a_command_on_a_composer_key_leaves_the_composer_alone(cx: &mut TestAppContext) {
+    let mut window = BoardWindow::open(snapshot(2), 1200., cx);
+    send_keys(&mut window, &[(secondary!("enter"), "add-task")]);
+    window.cx.simulate_keystrokes(secondary!("enter"));
+    window.cx.simulate_input("Written");
+    while window.requests.try_recv().is_ok() {}
+    window.cx.simulate_keystrokes(secondary!("enter"));
+    let sent = window.requests.try_recv();
+    assert!(sent.is_ok(), "the composer did not create the task");
 }

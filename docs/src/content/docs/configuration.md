@@ -486,6 +486,184 @@ startup. Restart the TUI after editing.
 Keys inside text fields, dialogs, pickers, the composer, and triage and conflict
 review cannot be changed.
 
+## Desktop keys
+
+`desktop.keys` changes the shortcuts of Aven Desktop. Each entry maps a key to a
+command name, or to `none` to unbind the key:
+
+```yaml
+desktop:
+  keys:
+    g j: scope-project
+    g p: none
+    cmd-shift-t: toggle-theme
+    "!": none
+```
+
+The app applies changes when you save the file, without a restart. Removing an
+entry restores the default.
+
+Write a key as `cmd-shift-p`, `ctrl-1`, `alt-x`, `f2`, or `x`:
+
+- The modifiers are `cmd`, `ctrl`, `alt`, and `shift`.
+- The named keys are `enter`, `escape`, `tab`, `space`, `backspace`, `delete`,
+  `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`,
+  and `f1` through `f24`.
+- Put spaces between the keys of a sequence, as in `g p`.
+- An uppercase letter means Shift: `t D` and `t shift-d` are the same key.
+- Write a symbol as itself, such as `@` rather than `shift-2`.
+- Quote keys that start with punctuation YAML uses, such as `"!"`, `":"`, `"["`,
+  and `">"`.
+
+Entries follow these rules:
+
+- An entry changes only the key it names. The command keeps its other keys, and
+  several entries can name the same command. To move a command, bind the new key
+  and set the old one to `none`.
+- Binding a key takes it from the command that has it by default. Binding `g`
+  replaces every default sequence that starts with `g`, and binding `d j`
+  replaces the default `d`.
+- `none` also unbinds the sequences a key starts. `g: none` together with
+  `g j: scope-project` leaves `g j` as the only `g` key. The order of the entries
+  does not matter.
+- If two entries bind commands to keys where one starts the other, such as `g`
+  and `g j`, the shorter one is ignored.
+- On Linux, entries with `cmd` are skipped, so one file can serve both systems.
+
+Buttons, tooltips, menus, and the palette show your key first. The help lists
+every key of a command. Most commands without a key can still be run from the
+command palette.
+
+The app ignores an entry with an unknown command, an invalid key, or a key that
+cannot be changed, and lists ignored entries in one message. These keys
+cannot be changed:
+
+- Quit, close window, and full screen, and on macOS also hide and minimize.
+- Keys inside text fields, dialogs, menus, Add Task, the launcher, and reviews. A
+  command bound to such a key works in the task list only.
+
+### Default Desktop keys
+
+On keyboard layouts where digits need Shift, such as French AZERTY, `ctrl-1`
+through `ctrl-9` may not work on Linux. Bind the views to other keys there, for
+example `alt-q: view-queue`.
+
+#### General
+
+| Command | Action | macOS | Linux |
+| --- | --- | --- | --- |
+| `add-task` | New task | `cmd-n`, `a` | `ctrl-n`, `a` |
+| `add-epic` | New epic | none | none |
+| `search` | Search | `cmd-f`, `/` | `ctrl-f`, `/` |
+| `command` | Command palette | `cmd-k`, `:` | `ctrl-k`, `:` |
+| `help` | Keyboard shortcuts | `?` | `f1`, `?` |
+| `settings` | Settings | `cmd-,` | `ctrl-,` |
+| `undo` | Undo | `cmd-z`, `u` | `ctrl-z`, `u` |
+| `toast-action` | Run the action of the message on screen | `cmd-enter` | `ctrl-enter` |
+| `sync-now` | Sync now | `cmd-r`, `S` | `ctrl-r`, `S` |
+| `sync` | Open sync | none | none |
+| `triage` | Review tasks | none | none |
+| `toggle-theme` | Switch between light and dark | none | none |
+| `toggle-sidebar` | Show or hide the sidebar | `cmd-b`, `g b` | `ctrl-b`, `g b` |
+| `toggle-inspector` | Show or hide the inspector | `cmd-i`, `g d` | `ctrl-i`, `g d` |
+
+#### Move around
+
+| Command | Action | macOS | Linux |
+| --- | --- | --- | --- |
+| `move-down` | Next task | `j`, `down`, `]` | `j`, `down`, `]` |
+| `move-up` | Previous task | `k`, `up`, `[` | `k`, `up`, `[` |
+| `first` | Top of the list | `g g` | `g g` |
+| `detail` | Expand the task | `enter` | `enter` |
+| `close` | Close or go back | `escape` | `escape` |
+| `scope-project` | Choose a project | `cmd-p`, `g p` | `ctrl-p`, `g p` |
+| `scope-all` | All projects | `g a` | `g a` |
+| `workspace-switch` | Choose a workspace | `g w` | `g w` |
+| `go-to-blocker` | Jump to the blocker | `g B` | `g B` |
+| `go-to-epic` | Jump to the epic | `g e` | `g e` |
+| `focus-epic-tasks` | Focus the tasks of an epic | `c` | `c` |
+
+#### Views and filters
+
+| Command | Action | macOS | Linux |
+| --- | --- | --- | --- |
+| `view-queue` | Queue | `cmd-1`, `v q` | `ctrl-1`, `v q` |
+| `view-ready` | Ready | `cmd-2`, `v y` | `ctrl-2`, `v y` |
+| `view-inbox` | Inbox | `cmd-3`, `v i` | `ctrl-3`, `v i` |
+| `view-upcoming` | Upcoming | `cmd-4`, `v p` | `ctrl-4`, `v p` |
+| `view-overdue` | Overdue | `cmd-5`, `v x` | `ctrl-5`, `v x` |
+| `view-blocked` | Blocked | `cmd-6`, `v k` | `ctrl-6`, `v k` |
+| `view-epics` | Epics | `cmd-7`, `v e` | `ctrl-7`, `v e` |
+| `view-recurring` | Recurring tasks | `cmd-8`, `v u` | `ctrl-8`, `v u` |
+| `view-done` | Done | `cmd-9`, `v d` | `ctrl-9`, `v d` |
+| `view-open` | Open | `v o` | `v o` |
+| `view-backlog` | Backlog | `v b` | `v b` |
+| `view-todo` | Todo | `v t` | `v t` |
+| `view-active` | Active | `v a` | `v a` |
+| `view-recent` | Recent actions | `v r` | `v r` |
+| `view-conflicts` | Conflicts | `v c` | `v c` |
+| `view-search` | Search results | `v s` | `v s` |
+| `layout-toggle` | List or columns | `v l` | `v l` |
+| `group-picker` | Group | `v g` | `v g` |
+| `order-picker` | Order | `o` | `o` |
+| `filter-picker` | Filter | `cmd-shift-f` | `ctrl-shift-f` |
+| `filter-label` | Filter by label | `f l` | `f l` |
+| `filter-priority` | Filter by priority | `f p` | `f p` |
+| `filter-metadata` | Filter by metadata | `f m` | `f m` |
+| `filter-deleted` | Show or hide deleted tasks | `f x` | `f x` |
+| `filter-recurring-lifecycle` | Switch between recurring states | `f r` | `f r` |
+| `filter-clear` | Clear filters | `f c` | `f c` |
+
+#### Change tasks
+
+| Command | Action | macOS | Linux |
+| --- | --- | --- | --- |
+| `toggle-done` | Mark done | `cmd-d`, `d` | `ctrl-d`, `d` |
+| `toggle-canceled` | Mark canceled | `x` | `x` |
+| `status-picker` | Choose a status | `s` | `s` |
+| `status-inbox` | Set Inbox | `t i` | `t i` |
+| `status-backlog` | Set Backlog | `t b` | `t b` |
+| `status-todo` | Set Todo | `t t` | `t t` |
+| `status-active` | Set Active | `t a` | `t a` |
+| `status-done` | Set Done | `t d` | `t d` |
+| `status-canceled` | Set Canceled | `t x` | `t x` |
+| `move-column-left` | Move to the previous lane | `<` | `<` |
+| `move-column-right` | Move to the next lane | `>` | `>` |
+| `edit-title` | Edit the title | `e t` | `f2`, `e t` |
+| `edit-description` | Edit the description | `e d` | `e d` |
+| `edit-project` | Move to a project | `cmd-shift-p`, `e j` | `ctrl-shift-p`, `e j` |
+| `edit-priority` | Choose a priority | `!`, `e p` | `!`, `e p` |
+| `edit-availability` | Edit availability | `e a` | `e a` |
+| `edit-due` | Edit the due date | `e u` | `e u` |
+| `edit-labels` | Edit labels | `e l` | `e l` |
+| `edit-metadata` | Edit metadata | `e m` | `e m` |
+| `add-note` | Add a note | `n` | `n` |
+| `paste-image` | Paste an image | `cmd-v` | `ctrl-v` |
+| `add-dependency` | Add a blocker | `t B` | `t B` |
+| `remove-dependency` | Remove a blocker | `t U` | `t U` |
+| `add-related` | Add a related task | `t l` | `t l` |
+| `add-to-epic` | Add to an epic | `t c` | `t c` |
+| `delete` | Delete | `cmd-backspace`, `t D` | `delete`, `t D` |
+| `restore` | Restore | `t R` | `t R` |
+
+#### Mark, copy and share
+
+| Command | Action | macOS | Linux |
+| --- | --- | --- | --- |
+| `toggle-mark` | Mark or unmark | `space` | `space` |
+| `extend-marks-down` | Mark and move down | `J` | `J` |
+| `extend-marks-up` | Mark and move up | `K` | `K` |
+| `toggle-mark-all` | Mark all visible tasks | `t V` | `t V` |
+| `clear-marks` | Clear marks | `t C` | `t C` |
+| `copy-ref` | Copy the ref | `y r` | `y r` |
+| `copy-id` | Copy the ID | `y i` | `y i` |
+| `copy-title` | Copy the title | `y t` | `y t` |
+| `copy-description` | Copy the description | `y d` | `y d` |
+| `copy-text` | Copy the title and description | `y a` | `y a` |
+| `copy-notes` | Copy the notes | `y n` | `y n` |
+| `copy-markdown` | Copy the task as Markdown | `y m` | `y m` |
+| `create-gist` | Publish as a secret gist | `t g` | `t g` |
+
 ## Custom TUI commands
 
 `tui.commands` adds trusted local programs to the TUI command palette. Commands
