@@ -119,22 +119,43 @@ fn text_fields_and_dialogs_keep_their_keys(cx: &mut TestAppContext) {
     });
 }
 
-/// GPUI's macOS menu bar shows an action's first binding.
+/// The key GPUI's macOS menu bar shows for an action: that of the first binding
+/// that has no context or applies in Zed's workspace, or else of the first.
+fn menu_key(action: &dyn Action, cx: &App) -> Option<Vec<Keystroke>> {
+    let mut workspace = KeyContext::new_with_defaults(OperatingSystem::Mac);
+    for name in ["Workspace", "Pane", "Editor"] {
+        workspace.add(name);
+    }
+    let bound = cx.key_bindings();
+    let bound = bound.borrow();
+    let mut bindings = bound.bindings_for_action(action);
+    let applies = |binding: &&KeyBinding| {
+        let predicate = binding.predicate();
+        predicate.is_none_or(|predicate| predicate.eval(std::slice::from_ref(&workspace)))
+    };
+    let first = bound.bindings_for_action(action).next();
+    let binding = bindings.find(applies).or(first)?;
+    let keys = binding.keystrokes().iter();
+    Some(keys.map(|key| key.inner().clone()).collect())
+}
+
 #[gpui::test]
 fn the_menu_bar_shows_the_key_the_app_shows(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        let keymap = Keymap::default();
-        keymap.clone().install(cx);
-        let bound = cx.key_bindings();
-        let bound = bound.borrow();
-        for command in &keymap.commands {
-            let first = bound.bindings_for_action(&*command.action).next();
-            let first = first.map(|binding| {
-                let keys = binding.keystrokes().iter();
-                keys.map(|key| key.inner().clone()).collect::<Vec<_>>()
-            });
-            let shown = command.keys.first().map(|key| key.0.clone());
-            assert_eq!(first, shown, "{}", command.name);
+        for entries in [
+            &[][..],
+            &[("x", "add-task"), ("g j", "command"), ("f6", "settings")],
+        ] {
+            let keymap = Keymap::from_config(&config(entries));
+            keymap.clone().install(cx);
+            for command in &keymap.commands {
+                let shown = command.keys.first().map(|key| key.0.clone());
+                assert_eq!(menu_key(&*command.action, cx), shown, "{}", command.name);
+            }
+        }
+        // The key that is not shown works everywhere as before.
+        for places in [&["Aven", "TextInput"][..], &["Aven Overlay"], &["Welcome"]] {
+            assert!(runs(secondary!("n"), places, cx)[0].partial_eq(&NewTask));
         }
     });
 }
@@ -278,7 +299,11 @@ fn menu_shortcuts_stop_at_text_fields_dialogs_and_menus(cx: &mut TestAppContext)
     let mut window = BoardWindow::open(snapshot(2), 1200., cx);
     window.cx.simulate_keystrokes("j");
     let board = window.window;
+    let entries = [(secondary!("j"), "sync"), ("f6", "toggle-theme")];
+    send_keys(&mut window, &entries);
     let keys = [
+        secondary!("j"),
+        "f6",
         secondary!("d"),
         secondary!("b"),
         secondary!("z"),
@@ -337,6 +362,74 @@ fn menu_shortcuts_stop_at_text_fields_dialogs_and_menus(cx: &mut TestAppContext)
     // Keys that belong to macOS and to text still pass.
     assert!(left_for_menus(&mut window, "cmd-`"));
     assert!(left_for_menus(&mut window, "d"));
+}
+
+#[gpui::test]
+fn menu_shortcuts_stop_behind_a_dialog_of_the_welcome(cx: &mut TestAppContext) {
+    let mut welcome = snapshot(0);
+    welcome.welcome = true;
+    let mut window = BoardWindow::open(welcome, 1200., cx);
+    let board = window.window;
+    board
+        .update(&mut window.cx, |root, _, cx| {
+            // A playing intro takes every key.
+            root.intro.skip();
+            cx.notify();
+        })
+        .unwrap();
+    window.cx.run_until_parked();
+    let entries = [(secondary!("y"), "sync"), ("f6", "toggle-theme")];
+    send_keys(&mut window, &entries);
+    board
+        .update(&mut window.cx, |root, window, cx| {
+            assert!(root.welcome.is_some());
+            root.open_sync(&OpenSync, window, cx);
+        })
+        .unwrap();
+    window.cx.run_until_parked();
+    for key in [secondary!("y"), "f6"] {
+        assert!(!left_for_menus(&mut window, key), "{key}");
+    }
+    assert!(left_for_menus(&mut window, "cmd-`"));
+}
+
+/// macOS gives Ctrl+Space the character it would type.
+#[gpui::test]
+fn a_key_with_a_character_still_reaches_the_menu_bar(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let pressed = Keystroke {
+            key_char: Some(" ".to_string()),
+            ..Keystroke::parse("ctrl-space").unwrap()
+        };
+        for (command, stops) in [("command", false), ("add-task", false), ("sync", true)] {
+            Keymap::from_config(&config(&[("ctrl-space", command)])).install(cx);
+            assert_eq!(stops_at_window(&pressed, cx), stops, "{command}");
+        }
+    });
+}
+
+#[gpui::test]
+fn the_hint_on_a_recurring_row_follows_the_keys(cx: &mut TestAppContext) {
+    let mut recurring = snapshot(1);
+    recurring.view.query = TaskQuery::Recurring;
+    let mut window = BoardWindow::open(recurring, 1200., cx);
+    let board = window.window;
+    for (entries, hint) in [
+        (&[][..], "Press ↩ to open an occurrence"),
+        (
+            &[("enter", "none"), ("O", "detail")],
+            "Press O to open an occurrence",
+        ),
+        (&[("enter", "none")], "Open an occurrence instead"),
+    ] {
+        send_keys(&mut window, entries);
+        let toast = board.update(&mut window.cx, |root, window, cx| {
+            root.toggle_mark(&ToggleMark, window, cx);
+            root.session.toast().cloned()
+        });
+        let detail = toast.unwrap().unwrap().detail;
+        assert_eq!(detail.as_deref(), Some(hint));
+    }
 }
 
 #[gpui::test]

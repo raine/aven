@@ -7,8 +7,8 @@ use std::rc::Rc;
 use aven_core::choices::TaskStatus;
 use aven_host::store::TaskQuery;
 use gpui::{
-    Action, App, Global, KeyBinding, KeyBindingContextPredicate, KeybindingKeystroke, Keystroke,
-    Modifiers, OperatingSystem, SharedString,
+    Action, App, Global, KeyBinding, KeyBindingContextPredicate, KeyDownEvent, KeybindingKeystroke,
+    Keystroke, Modifiers, OperatingSystem, SharedString, Window,
 };
 
 use crate::actions::*;
@@ -189,29 +189,32 @@ enum Place {
     Window,
     /// The same, and the welcome page.
     Help,
-    /// Every window.
+    /// Everywhere.
     App,
 }
 
 impl Place {
-    fn context(self, key: &Key) -> Option<&'static str> {
+    fn context(self, key: &Key) -> &'static str {
         // Elsewhere the start of a sequence could be a fixed key, which would
         // then wait for the next key.
         if key.0.len() > 1 {
-            return Some(LIST);
+            return LIST;
         }
         match self {
-            Self::List => Some(LIST),
-            Self::Page => Some("Aven && !TextInput && !Overlay && !Review"),
-            Self::Toast => Some("Aven && !TextInput && !Overlay"),
-            Self::Help if key.types() => Some(
+            Self::List => LIST,
+            Self::Page => "Aven && !TextInput && !Overlay && !Review",
+            Self::Toast => "Aven && !TextInput && !Overlay",
+            Self::Help if key.types() => {
                 "(Aven && !TextInput && !Overlay && !Review && !Settings) \
-                 || (Welcome && !TextInput && !Overlay)",
-            ),
-            Self::Help => Some("(Aven || Welcome) && !Overlay"),
-            Self::Window | Self::App if key.types() => Some(LIST),
-            Self::Window => Some("Aven && !Overlay"),
-            Self::App => None,
+                 || (Welcome && !TextInput && !Overlay)"
+            }
+            Self::Help => "(Aven || Welcome) && !Overlay",
+            Self::Window | Self::App if key.types() => LIST,
+            Self::Window => "Aven && !Overlay",
+            // True in every context of this app. GPUI's macOS menu bar shows a
+            // binding that applies in Zed's `Workspace`, or that has no
+            // context, before an action's first binding.
+            Self::App => "!Workspace",
         }
     }
 
@@ -476,12 +479,12 @@ impl Keymap {
         let mut bindings = Vec::new();
         for command in &self.commands {
             for key in &command.keys {
-                let context = command.place.context(key).map(|context| {
-                    Rc::new(KeyBindingContextPredicate::parse(context).expect("a valid context"))
-                });
+                let context = KeyBindingContextPredicate::parse(command.place.context(key));
+                let context = Rc::new(context.expect("a valid context"));
                 for keys in key.spellings() {
                     let action = command.action.boxed_clone();
-                    let binding = KeyBinding::load(&keys, action, context.clone(), false, None, cx);
+                    let binding =
+                        KeyBinding::load(&keys, action, Some(context.clone()), false, None, cx);
                     bindings.push(binding.expect("a parsed key binds"));
                 }
             }
@@ -537,10 +540,17 @@ pub fn shown_named(name: &str, cx: &App) -> Option<SharedString> {
     cx.global::<Keymap>().named(name)?.shown()
 }
 
-/// Whether a key press that nothing in the window took must go no further.
+/// Ends a key press that nothing in the window took, if it must go no further.
 /// macOS offers such a key to the menu bar next, and a menu item runs without
-/// its key's context: in a text field, or behind a dialog.
-pub fn stops_at_window(pressed: &Keystroke, cx: &App) -> bool {
+/// its key's context: in a text field, or behind a dialog. The root element of
+/// each page of the main window listens with this.
+pub fn stop_at_window(event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
+    if stops_at_window(&event.keystroke, cx) {
+        cx.stop_propagation();
+    }
+}
+
+fn stops_at_window(pressed: &Keystroke, cx: &App) -> bool {
     let held = pressed.modifiers.platform || pressed.modifiers.control;
     if pressed.key_char.is_some() && !held {
         return false;
@@ -549,7 +559,10 @@ pub fn stops_at_window(pressed: &Keystroke, cx: &App) -> bool {
     let mut commands = cx.global::<Keymap>().commands.iter();
     let covers_text = commands.any(|command| {
         let mut keys = command.keys.iter().filter(|key| !key.types());
-        command.place.covers_text() && keys.any(|key| key.0 == [pressed.clone()])
+        // macOS adds the character to some keys, such as Ctrl+Space.
+        let same =
+            |stroke: &Keystroke| stroke.key == pressed.key && stroke.modifiers == pressed.modifiers;
+        command.place.covers_text() && keys.any(|key| key.0.len() == 1 && same(&key.0[0]))
     });
     let bound = cx.all_bindings_for_input(std::slice::from_ref(pressed));
     !covers_text && bound.iter().any(|binding| binding.predicate().is_some())

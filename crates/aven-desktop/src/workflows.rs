@@ -26,6 +26,7 @@ use crate::adapter::{
 use crate::dialogs::Dialog;
 use crate::draft::Draft;
 use crate::input::{Editor, EditorEvent, Mode};
+use crate::keymap::shown;
 use crate::kit::*;
 use crate::lazy_row::LazyRow;
 use crate::markdown;
@@ -357,7 +358,8 @@ impl Root {
     }
 
     pub(crate) fn toggle_mark(&mut self, _: &ToggleMark, _: &mut Window, cx: &mut Context<Self>) {
-        self.session.toggle_selected_mark();
+        let open = shown(&Expand, cx);
+        self.session.toggle_selected_mark(open.as_deref());
         cx.notify();
     }
 

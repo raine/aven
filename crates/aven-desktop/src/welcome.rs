@@ -15,7 +15,7 @@ use crate::adapter::{SyncPhase, first_project_prefix};
 use crate::draft::{Draft, parse_title};
 use crate::input::{Editor, EditorEvent, Mode};
 use crate::intro::{self, Colors, LANDED};
-use crate::keymap::shown;
+use crate::keymap::{self, shown};
 use crate::kit::*;
 use crate::shell::Root;
 use crate::sync_ops::SyncRequest;
@@ -305,6 +305,7 @@ impl Root {
             .children(menu)
             .children(toast)
             .children(overlay)
+            .on_key_down(keymap::stop_at_window)
             .map(|root| crate::tooltip::host(root, window, cx, &t))
     }
 

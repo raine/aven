@@ -641,13 +641,15 @@ impl Session {
         }
     }
 
-    /// Marks the selection, which has to be a row.
-    pub fn toggle_selected_mark(&mut self) {
+    /// Marks the selection, which has to be a row. `open` is the key that opens
+    /// one, if any does.
+    pub fn toggle_selected_mark(&mut self, open: Option<&str>) {
         if self.snapshot.view.query == TaskQuery::Recurring {
-            self.show_toast(
-                Toast::info("Recurring rows cannot be marked")
-                    .detail("Press Return to open an occurrence"),
-            );
+            let hint = match open {
+                Some(key) => format!("Press {key} to open an occurrence"),
+                None => "Open an occurrence instead".to_string(),
+            };
+            self.show_toast(Toast::info("Recurring rows cannot be marked").detail(hint));
             return;
         }
         match self.selected.clone() {

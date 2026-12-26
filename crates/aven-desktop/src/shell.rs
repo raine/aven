@@ -3636,11 +3636,7 @@ impl Root {
             .when_some(menu, |root, menu| root.child(menu))
             .when_some(display, |root, display| root.child(display))
             .when_some(toast, |root, toast| root.child(toast))
-            .on_key_down(|event, _, cx| {
-                if keymap::stops_at_window(&event.keystroke, cx) {
-                    cx.stop_propagation();
-                }
-            })
+            .on_key_down(keymap::stop_at_window)
             .map(|root| crate::tooltip::host(root, window, cx, &t))
             .into_any_element()
     }
