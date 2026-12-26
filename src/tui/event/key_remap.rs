@@ -6,7 +6,7 @@ use crossterm::event::KeyCode;
 use crate::config::KeysConfig;
 
 use super::command_catalog::{
-    CommandCatalog, RoutingDomain, RuntimeCustomCommand, RuntimeKeySequence,
+    CommandCatalog, RoutingDomain, RuntimeCustomCommand, RuntimeKeySequence, binding_active,
     focus_policy_compatible, parse_key_sequence,
 };
 use super::{BuiltInCommand, COMMANDS, CommandContext, shortcut_label};
@@ -95,14 +95,19 @@ pub(super) fn remap_built_in_keys(
         }
         owner.is_none()
     });
-    let sequences = entries
+    // Unbinding a prefix clears the way for a binding under it, and the reverse,
+    // so only two bindings can conflict.
+    let bindings = entries
         .iter()
+        .filter(|entry| entry.command.is_some())
         .map(|entry| (entry.codes.clone(), entry.label.clone()))
         .collect::<Vec<_>>();
     entries.retain(|entry| {
-        let longer = sequences
-            .iter()
-            .find(|(codes, _)| codes.len() > entry.codes.len() && codes.starts_with(&entry.codes));
+        let longer = bindings.iter().find(|(codes, _)| {
+            entry.command.is_some()
+                && codes.len() > entry.codes.len()
+                && codes.starts_with(&entry.codes)
+        });
         if let Some((_, longer)) = longer {
             problems.push(format!(
                 "`{}`: another entry, `{longer}`, starts with this key",
@@ -120,6 +125,7 @@ pub(super) fn remap_built_in_keys(
     for entry in entries {
         match entry.command {
             Some(index) => bind(&mut commands, index, &entry),
+            // Configured keys stay, so the order of the entries does not matter.
             None => {
                 for command in &mut commands {
                     for context in [CommandContext::Normal, CommandContext::Detail] {
@@ -279,14 +285,12 @@ impl CommandCatalog {
                     .iter()
                     .any(|key| opens_group(key.codes))
         }) {
-            COMMANDS.iter().enumerate().any(|(index, spec)| {
-                active(spec, domain)
-                    && self.command(index).is_some_and(|command| {
-                        command
-                            .keys(context)
-                            .iter()
-                            .any(|key| opens_group(&key.codes))
-                    })
+            self.commands(context).iter().any(|command| {
+                binding_active(command, domain, None)
+                    && command
+                        .keys(context)
+                        .iter()
+                        .any(|key| opens_group(&key.codes))
             })
         } else {
             !self.reassigns(domain, None, &codes)
@@ -519,6 +523,115 @@ mod tests {
             lookup(&catalog, ATTACHMENT, "s"),
             CatalogShortcutLookup::Missing
         );
+    }
+
+    /// Every key sequence in effect that starts with `prefix`, with its command.
+    fn keys_under(
+        catalog: &CommandCatalog,
+        context: CommandContext,
+        prefix: &str,
+    ) -> Vec<(String, String)> {
+        let prefix = parse_key_sequence(prefix).unwrap();
+        catalog
+            .commands(context)
+            .into_iter()
+            .flat_map(|command| {
+                command
+                    .keys(context)
+                    .iter()
+                    .filter(|key| key.codes.starts_with(&prefix))
+                    .map(|key| (key.label.clone(), command.name().to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_unbound_prefix_keeps_only_the_bindings_under_it_in_either_order() {
+        let unbind = ("g", "none");
+        let bind = ("g j", "scope-project");
+        for entries in [[unbind, bind], [bind, unbind]] {
+            let catalog = catalog(&entries);
+            assert!(
+                catalog.key_problems().is_empty(),
+                "{:?}",
+                catalog.key_problems()
+            );
+            assert_eq!(
+                keys_under(&catalog, CommandContext::Normal, "g"),
+                [("g j".to_string(), "scope-project".to_string())]
+            );
+            assert!(keys_under(&catalog, CommandContext::Detail, "g").is_empty());
+            assert_eq!(
+                lookup(&catalog, LIST, "g j"),
+                found(Action::BeginScopeProject)
+            );
+        }
+    }
+
+    #[test]
+    fn an_unbound_prefix_alone_leaves_no_key_under_it() {
+        let catalog = catalog(&[("g", "none")]);
+        assert!(catalog.key_problems().is_empty());
+        for context in [CommandContext::Normal, CommandContext::Detail] {
+            assert!(keys_under(&catalog, context, "g").is_empty());
+        }
+        assert_eq!(catalog.key_hint(LIST, "g"), None);
+    }
+
+    #[test]
+    fn a_bound_key_and_an_unbound_sequence_under_it_do_not_conflict() {
+        for entries in [
+            [("g", "first"), ("g p", "none")],
+            [("g p", "none"), ("g", "first")],
+        ] {
+            let catalog = catalog(&entries);
+            assert!(catalog.key_problems().is_empty());
+            assert_eq!(lookup(&catalog, LIST, "g"), found(Action::First));
+        }
+    }
+
+    #[test]
+    fn the_shorter_of_two_overlapping_bindings_is_reported_and_ignored() {
+        let short = ("g", "first");
+        let long = ("g j", "scope-project");
+        for entries in [[short, long], [long, short]] {
+            let catalog = catalog(&entries);
+            let problems = catalog.key_problems();
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(problems[0].starts_with("`g`: another entry, `g j`"));
+            assert_eq!(
+                lookup(&catalog, LIST, "g j"),
+                found(Action::BeginScopeProject)
+            );
+            // The ignored entry clears nothing.
+            assert_eq!(
+                lookup(&catalog, LIST, "g p"),
+                lookup(&CommandCatalog::default(), LIST, "g p")
+            );
+        }
+    }
+
+    #[test]
+    fn custom_commands_keep_their_keys_under_an_unbound_prefix() {
+        for entries in [
+            &[("g", "none")][..],
+            &[("g", "none"), ("g j", "scope-project")],
+        ] {
+            let catalog = CommandCatalog::new(&keys(entries), vec![custom(&["g z"], &["g z"])]);
+            assert!(catalog.key_problems().is_empty());
+            for domain in [LIST, DETAIL] {
+                assert_eq!(
+                    lookup(&catalog, domain, "g z"),
+                    CatalogShortcutLookup::Found(CommandHandler::Custom(0))
+                );
+                assert_eq!(catalog.key_hint(domain, "g").as_deref(), Some("g"));
+            }
+            assert_eq!(
+                keys_under(&catalog, CommandContext::Normal, "g").len(),
+                entries.len()
+            );
+        }
     }
 
     #[test]

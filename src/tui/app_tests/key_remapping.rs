@@ -100,6 +100,30 @@ async fn moving_a_command_changes_dispatch_hints_help_and_palette() {
 }
 
 #[tokio::test]
+async fn an_unbound_prefix_opens_only_the_keys_bound_under_it() {
+    for keys in [
+        "    g: none\n    g j: scope-project\n",
+        "    g j: scope-project\n    g: none\n",
+    ] {
+        let mut app = app_with_task(keys).await;
+        app.report_key_problems();
+        assert!(app.overlay.is_none());
+
+        press(&mut app, "g").await;
+        let hints = screen_rows(&mut app, 120, 40);
+        assert!(row_with(&hints, "scope-project").contains(" j "));
+        assert!(
+            !hints.iter().any(|row| row.contains("workspace-switch")),
+            "{hints:#?}"
+        );
+        press(&mut app, "j").await;
+        assert!(
+            matches!(&app.overlay, Some(OverlayState::Picker(state)) if state.title == SCOPE_PROJECT_TITLE)
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_unbound_command_runs_from_the_palette_and_leaves_the_footer() {
     let mut app = app_with_task("    d: none\n    t d: none\n").await;
     assert!(!render_app_text(&mut app, 160, 40).contains("d done"));

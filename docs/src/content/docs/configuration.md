@@ -470,9 +470,10 @@ reserved. Quote keys that YAML treats as punctuation, such as `":"`, `"["`, and
   where the new command is available. Binding `g` replaces every default
   sequence that starts with `g`, and binding `d j` replaces the default `d`.
 - `none` applies in task lists and in detail. `g: none` unbinds every default
-  `g` sequence.
-- If one entry starts another, such as `g` and `g j`, the shorter one is ignored.
-  This includes `g: none`, so unbind the other `g` sequences one by one.
+  `g` sequence. Add `g j: scope-project` to leave `g j` as the only one. The
+  order of the entries does not matter.
+- If two entries bind commands to keys where one starts the other, such as `g`
+  and `g j`, the shorter one is ignored.
 - A command with no key still runs from the `:` palette. If you unbind `:`, give
   `command` another key first.
 - A [custom command](/custom-commands/) keeps its key when an entry wants the
