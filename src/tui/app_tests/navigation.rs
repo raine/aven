@@ -873,9 +873,13 @@ async fn sidebar_wheel_browses_long_list_without_activating_scope() {
     app.dispatch_key(key(KeyCode::Enter), size.into())
         .await
         .unwrap();
+    // The inferred project, named after the checkout, may sort last.
+    let TaskScope::Project(project) = app.store.view_state.scope.clone() else {
+        panic!("expected a project scope");
+    };
     assert_eq!(
-        app.store.view_state.scope,
-        TaskScope::Project("project-29".into())
+        app.list.sidebar_entries()[last.unwrap()].target,
+        Some(SidebarEntryTarget::Scope(TaskScopeTarget::Project(project)))
     );
     assert_eq!(app.list.focus(), Focus::Tasks);
 }
