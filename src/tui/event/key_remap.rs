@@ -79,7 +79,13 @@ pub(super) fn remap_built_in_keys(
     for entry in &keys.entries {
         match parse_entry(&entry.key, &entry.command) {
             Err(reason) => problems.push(format!("`{}`: {reason}", entry.key)),
-            Ok(parsed) if entries.iter().any(|other| other.codes == parsed.codes) => {
+            // An unbound key can be bound again, so only two bindings conflict.
+            Ok(parsed)
+                if parsed.command.is_some()
+                    && entries
+                        .iter()
+                        .any(|other| other.command.is_some() && other.codes == parsed.codes) =>
+            {
                 problems.push(format!("`{}`: another entry has the same key", entry.key));
             }
             Ok(parsed) => entries.push(parsed),
@@ -567,6 +573,26 @@ mod tests {
                 found(Action::BeginScopeProject)
             );
         }
+    }
+
+    #[test]
+    fn a_key_is_unbound_and_bound_again_in_either_order() {
+        let (unbind, bind) = (("Enter", "none"), ("return", "search"));
+        for entries in [[unbind, bind], [bind, unbind]] {
+            let catalog = catalog(&entries);
+            assert!(
+                catalog.key_problems().is_empty(),
+                "{:?}",
+                catalog.key_problems()
+            );
+            assert_eq!(lookup(&catalog, LIST, "Enter"), found(Action::BeginSearch));
+        }
+
+        let catalog = catalog(&[("Enter", "search"), unbind, ("return", "quit")]);
+        let problems = catalog.key_problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].starts_with("`return`: another entry has the same key"));
+        assert_eq!(lookup(&catalog, LIST, "Enter"), found(Action::BeginSearch));
     }
 
     #[test]
