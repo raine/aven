@@ -1,11 +1,11 @@
 use anyhow::{Result, bail};
 use crossterm::event::KeyCode;
+use unicode_width::UnicodeWidthStr;
 
-use crate::config::{CustomTuiCommandConfig, CustomTuiCommandTarget};
+use crate::config::{CustomTuiCommandConfig, CustomTuiCommandTarget, KeysConfig};
 
-use super::{
-    Action, BuiltInCommand, BulkSupport, COMMANDS, CommandContext, KeySequence, shortcut_label,
-};
+use super::key_remap::{BuiltInKeys, RemappedKeys, remap_built_in_keys};
+use super::{Action, BuiltInCommand, BulkSupport, COMMANDS, CommandContext, shortcut_label};
 
 const MAX_CUSTOM_KEY_SEQUENCE_LEN: usize = 4;
 
@@ -16,9 +16,11 @@ pub(crate) enum CommandHandler {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct RuntimeKeySequence {
-    codes: Vec<KeyCode>,
-    label: String,
+pub(crate) struct RuntimeKeySequence {
+    pub(crate) codes: Vec<KeyCode>,
+    pub(crate) label: String,
+    /// Whether the key comes from the configuration.
+    pub(crate) configured: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,14 +31,11 @@ pub(crate) struct RuntimeCustomCommand {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct CatalogKeySequence<'a> {
-    pub(crate) codes: &'a [KeyCode],
-    pub(crate) label: &'a str,
-}
-
-#[derive(Debug, Clone, Copy)]
 pub(crate) enum CatalogCommand<'a> {
-    BuiltIn(&'static BuiltInCommand),
+    BuiltIn {
+        spec: &'static BuiltInCommand,
+        keys: &'a BuiltInKeys,
+    },
     Custom {
         id: usize,
         command: &'a RuntimeCustomCommand,
@@ -46,14 +45,14 @@ pub(crate) enum CatalogCommand<'a> {
 impl<'a> CatalogCommand<'a> {
     pub(crate) fn name(self) -> &'a str {
         match self {
-            Self::BuiltIn(command) => command.name,
+            Self::BuiltIn { spec, .. } => spec.name,
             Self::Custom { command, .. } => &command.config.name,
         }
     }
 
     fn matches_alias(self, input: &str) -> bool {
         match self {
-            Self::BuiltIn(command) => command.aliases.contains(&input),
+            Self::BuiltIn { spec, .. } => spec.aliases.contains(&input),
             Self::Custom { command, .. } => {
                 command.config.aliases.iter().any(|alias| alias == input)
             }
@@ -62,7 +61,7 @@ impl<'a> CatalogCommand<'a> {
 
     fn alias_starts_with(self, input: &str) -> bool {
         match self {
-            Self::BuiltIn(command) => command.aliases.iter().any(|alias| alias.starts_with(input)),
+            Self::BuiltIn { spec, .. } => spec.aliases.iter().any(|alias| alias.starts_with(input)),
             Self::Custom { command, .. } => command
                 .config
                 .aliases
@@ -73,10 +72,9 @@ impl<'a> CatalogCommand<'a> {
 
     fn alias_dashless_eq(self, input: &str) -> bool {
         match self {
-            Self::BuiltIn(command) => command
-                .aliases
-                .iter()
-                .any(|alias| dashless_eq(alias, input)),
+            Self::BuiltIn { spec, .. } => {
+                spec.aliases.iter().any(|alias| dashless_eq(alias, input))
+            }
             Self::Custom { command, .. } => command
                 .config
                 .aliases
@@ -87,7 +85,7 @@ impl<'a> CatalogCommand<'a> {
 
     fn alias_dashless_starts_with(self, input: &str) -> bool {
         match self {
-            Self::BuiltIn(command) => command
+            Self::BuiltIn { spec, .. } => spec
                 .aliases
                 .iter()
                 .any(|alias| dashless_starts_with(alias, input)),
@@ -101,7 +99,7 @@ impl<'a> CatalogCommand<'a> {
 
     pub(crate) fn description(self) -> &'a str {
         match self {
-            Self::BuiltIn(command) => command.description,
+            Self::BuiltIn { spec, .. } => spec.description,
             Self::Custom { command, .. } => &command.config.description,
         }
     }
@@ -109,32 +107,31 @@ impl<'a> CatalogCommand<'a> {
     #[allow(dead_code)]
     pub(crate) fn section(self) -> &'static str {
         match self {
-            Self::BuiltIn(command) => command.section,
+            Self::BuiltIn { spec, .. } => spec.section,
             Self::Custom { .. } => "Custom",
         }
     }
 
-    pub(crate) fn keys(self, context: CommandContext) -> Vec<CatalogKeySequence<'a>> {
+    /// The keys in effect for this command.
+    pub(crate) fn keys(self, context: CommandContext) -> &'a [RuntimeKeySequence] {
         match self {
-            Self::BuiltIn(command) => command
-                .keys(context)
-                .iter()
-                .map(catalog_static_key)
-                .collect(),
-            Self::Custom { command, .. } => command
-                .keys(context)
-                .iter()
-                .map(|key| CatalogKeySequence {
-                    codes: &key.codes,
-                    label: &key.label,
-                })
-                .collect(),
+            Self::BuiltIn { keys, .. } => keys.get(context),
+            Self::Custom { command, .. } => command.keys(context),
         }
+    }
+
+    /// The key to show where there is room for one: a configured key first,
+    /// then the shortest.
+    pub(crate) fn preferred_key(self, context: CommandContext) -> Option<&'a str> {
+        self.keys(context)
+            .iter()
+            .min_by_key(|key| (!key.configured, UnicodeWidthStr::width(key.label.as_str())))
+            .map(|key| key.label.as_str())
     }
 
     pub(crate) fn bulk_support(self) -> BulkSupport {
         match self {
-            Self::BuiltIn(command) => command.bulk_support(),
+            Self::BuiltIn { spec, .. } => spec.bulk_support(),
             Self::Custom { command, .. } => match command.config.target {
                 CustomTuiCommandTarget::None => BulkSupport::NotTaskScoped,
                 CustomTuiCommandTarget::Focused => BulkSupport::Focused,
@@ -147,7 +144,7 @@ impl<'a> CatalogCommand<'a> {
 
     pub(crate) fn custom_target(self) -> Option<CustomTuiCommandTarget> {
         match self {
-            Self::BuiltIn(_) => None,
+            Self::BuiltIn { .. } => None,
             Self::Custom { command, .. } => Some(command.config.target),
         }
     }
@@ -176,14 +173,14 @@ impl<'a> CatalogCommand<'a> {
 
     pub(crate) fn handler(self) -> CommandHandler {
         match self {
-            Self::BuiltIn(command) => CommandHandler::BuiltIn(command.action),
+            Self::BuiltIn { spec, .. } => CommandHandler::BuiltIn(spec.action),
             Self::Custom { id, .. } => CommandHandler::Custom(id),
         }
     }
 
     pub(crate) fn built_in(self) -> Option<&'static BuiltInCommand> {
         match self {
-            Self::BuiltIn(command) => Some(command),
+            Self::BuiltIn { spec, .. } => Some(spec),
             Self::Custom { .. } => None,
         }
     }
@@ -194,17 +191,38 @@ impl<'a> CatalogCommand<'a> {
 }
 
 impl RuntimeCustomCommand {
-    fn new(config: CustomTuiCommandConfig) -> Self {
-        let list_keys = parse_keys(&config.keys);
-        let detail_keys = parse_keys(config.detail_keys.as_ref().unwrap_or(&config.keys));
-        Self {
+    fn new(config: CustomTuiCommandConfig) -> Result<Self> {
+        let parse = |keys: &[String]| {
+            keys.iter()
+                .map(|key| {
+                    let codes = parse_key_sequence(key).map_err(|reason| {
+                        anyhow::anyhow!(
+                            "invalid keybinding {key:?} for custom command {}: {reason}",
+                            config.name
+                        )
+                    })?;
+                    Ok(RuntimeKeySequence {
+                        label: shortcut_label(&codes),
+                        codes,
+                        configured: true,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()
+        };
+        let list_keys = parse(&config.keys)?;
+        let detail_keys = parse(config.detail_keys.as_ref().unwrap_or(&config.keys))?;
+        Ok(Self {
             config,
             list_keys,
             detail_keys,
-        }
+        })
     }
 
-    fn keys(&self, context: CommandContext) -> &[RuntimeKeySequence] {
+    pub(super) fn name(&self) -> &str {
+        &self.config.name
+    }
+
+    pub(super) fn keys(&self, context: CommandContext) -> &[RuntimeKeySequence] {
         match context {
             CommandContext::Normal => &self.list_keys,
             CommandContext::Detail => &self.detail_keys,
@@ -212,16 +230,18 @@ impl RuntimeCustomCommand {
     }
 }
 
-fn catalog_static_key(key: &'static KeySequence) -> CatalogKeySequence<'static> {
-    CatalogKeySequence {
-        codes: key.codes,
-        label: key.label,
-    }
+/// Every command with the keys in effect: the defaults, changed by `tui.keys`,
+/// and the custom commands. Anything that reads or shows a key reads it here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CommandCatalog {
+    built_in: RemappedKeys,
+    custom: Vec<RuntimeCustomCommand>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct CommandCatalog {
-    custom: Vec<RuntimeCustomCommand>,
+impl Default for CommandCatalog {
+    fn default() -> Self {
+        Self::new(&KeysConfig::default(), Vec::new())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,16 +262,37 @@ pub(crate) enum RoutingDomain {
 }
 
 impl RoutingDomain {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Normal,
+        Self::DetailParent,
+        Self::DetailRelated,
+        Self::DetailPassive,
+        Self::DetailAttachment,
+    ];
+
     pub(crate) fn command_context(self) -> CommandContext {
         domain_context(self)
     }
 }
 
 impl CommandCatalog {
-    pub(crate) fn new(custom: Vec<CustomTuiCommandConfig>) -> Self {
+    /// Expects commands that passed config validation.
+    pub(crate) fn new(keys: &KeysConfig, custom: Vec<CustomTuiCommandConfig>) -> Self {
+        let custom = custom
+            .into_iter()
+            .map(|config| {
+                RuntimeCustomCommand::new(config).expect("validated custom command keybinding")
+            })
+            .collect::<Vec<_>>();
         Self {
-            custom: custom.into_iter().map(RuntimeCustomCommand::new).collect(),
+            built_in: remap_built_in_keys(keys, &custom),
+            custom,
         }
+    }
+
+    /// The `tui.keys` entries that were ignored, one line each.
+    pub(crate) fn key_problems(&self) -> &[String] {
+        &self.built_in.problems
     }
 
     pub(crate) fn custom(&self, id: usize) -> Option<&CustomTuiCommandConfig> {
@@ -259,8 +300,11 @@ impl CommandCatalog {
     }
 
     pub(crate) fn command(&self, index: usize) -> Option<CatalogCommand<'_>> {
-        if let Some(command) = COMMANDS.get(index) {
-            return Some(CatalogCommand::BuiltIn(command));
+        if let Some(spec) = COMMANDS.get(index) {
+            return Some(CatalogCommand::BuiltIn {
+                spec,
+                keys: &self.built_in.commands[index],
+            });
         }
         let id = index.checked_sub(COMMANDS.len())?;
         self.custom
@@ -268,28 +312,27 @@ impl CommandCatalog {
             .map(|command| CatalogCommand::Custom { id, command })
     }
 
+    pub(crate) fn built_in(&self, action: Action) -> Option<CatalogCommand<'_>> {
+        let index = COMMANDS.iter().position(|spec| spec.action == action)?;
+        self.command(index)
+    }
+
     pub(crate) fn all_commands(&self) -> impl Iterator<Item = CatalogCommand<'_>> {
-        COMMANDS.iter().map(CatalogCommand::BuiltIn).chain(
-            self.custom
-                .iter()
-                .enumerate()
-                .map(|(id, command)| CatalogCommand::Custom { id, command }),
-        )
+        (0..COMMANDS.len() + self.custom.len()).filter_map(|index| self.command(index))
     }
 
     pub(crate) fn commands(&self, context: CommandContext) -> Vec<CatalogCommand<'_>> {
-        let mut commands = COMMANDS
-            .iter()
-            .filter(|command| command.is_available(context))
-            .map(CatalogCommand::BuiltIn)
-            .collect::<Vec<_>>();
-        commands.extend(
-            self.custom
-                .iter()
-                .enumerate()
-                .map(|(id, command)| CatalogCommand::Custom { id, command }),
-        );
-        commands
+        self.all_commands()
+            .filter(|command| {
+                command
+                    .built_in()
+                    .is_none_or(|spec| spec.is_available(context))
+            })
+            .collect()
+    }
+
+    pub(crate) fn preferred_key(&self, action: Action, context: CommandContext) -> Option<&str> {
+        self.built_in(action)?.preferred_key(context)
     }
 
     pub(crate) fn resolve_shortcut_in_domain(
@@ -333,6 +376,28 @@ impl CommandCatalog {
         }
     }
 
+    /// Whether the configuration decides what typing `input` does in `domain`:
+    /// it unbinds these keys, or gives them or a longer sequence to a command.
+    /// Keys handled outside the catalog must give way when it does.
+    pub(crate) fn reassigns(
+        &self,
+        domain: RoutingDomain,
+        section: Option<crate::tui::app::DetailSection>,
+        input: &[KeyCode],
+    ) -> bool {
+        let context = domain_context(domain);
+        self.built_in
+            .unbound
+            .iter()
+            .any(|codes| input.starts_with(codes))
+            || self
+                .commands(context)
+                .into_iter()
+                .filter(|command| binding_active(command, domain, section))
+                .flat_map(|command| command.keys(context))
+                .any(|key| key.configured && key.codes.starts_with(input))
+    }
+
     pub(crate) fn custom_shortcut_starts_with(
         &self,
         context: CommandContext,
@@ -356,7 +421,7 @@ impl CommandCatalog {
             .into_iter()
             .filter(|command| binding_active(command, domain, None))
             .flat_map(|command| {
-                command.keys(context).into_iter().filter_map(move |key| {
+                command.keys(context).iter().filter_map(move |key| {
                     let labels = key
                         .codes
                         .iter()
@@ -377,60 +442,42 @@ impl CommandCatalog {
     }
 }
 
-pub(crate) fn validate_custom_command_keys(commands: &[CustomTuiCommandConfig]) -> Result<()> {
-    const DOMAINS: &[RoutingDomain] = &[
-        RoutingDomain::Normal,
-        RoutingDomain::DetailParent,
-        RoutingDomain::DetailRelated,
-        RoutingDomain::DetailPassive,
-        RoutingDomain::DetailAttachment,
-    ];
-    for &domain in DOMAINS {
+/// Rejects custom command keys that are malformed or already taken, by another
+/// custom command or by a built-in key left in effect by `tui.keys`.
+pub(crate) fn validate_custom_command_keys(
+    keys: &KeysConfig,
+    commands: &[CustomTuiCommandConfig],
+) -> Result<()> {
+    let custom = commands
+        .iter()
+        .cloned()
+        .map(RuntimeCustomCommand::new)
+        .collect::<Result<Vec<_>>>()?;
+    let catalog = CommandCatalog {
+        built_in: remap_built_in_keys(keys, &custom),
+        custom,
+    };
+    for domain in RoutingDomain::ALL {
         let context = domain_context(domain);
-        let mut assigned = Vec::<(Vec<KeyCode>, String)>::new();
-        for command in COMMANDS
-            .iter()
-            .map(CatalogCommand::BuiltIn)
+        let mut assigned = Vec::<(&[KeyCode], &str)>::new();
+        for command in catalog
+            .commands(context)
+            .into_iter()
             .filter(|command| binding_active(command, domain, None))
         {
             for key in command.keys(context) {
-                if let Some((_, owner)) = assigned
-                    .iter()
-                    .find(|(existing, _)| existing.as_slice() == key.codes)
+                if command.is_custom()
+                    && let Some((_, owner)) = assigned.iter().find(|(codes, _)| *codes == key.codes)
                 {
                     bail!(
-                        "built-in keybinding {} conflicts between {} and :{} in {} routing domain",
-                        shortcut_label(key.codes),
-                        owner,
+                        "custom command {} keybinding {} conflicts with :{} in {} routing domain",
                         command.name(),
-                        routing_domain_name(domain),
-                    );
-                }
-                assigned.push((key.codes.to_vec(), format!(":{}", command.name())));
-            }
-        }
-        for command in commands {
-            let configured = match context {
-                CommandContext::Normal => &command.keys,
-                CommandContext::Detail => command.detail_keys.as_ref().unwrap_or(&command.keys),
-            };
-            for configured_key in configured {
-                let codes = parse_key_sequence(configured_key).map_err(|reason| {
-                    anyhow::anyhow!(
-                        "invalid keybinding {configured_key:?} for custom command {}: {reason}",
-                        command.name
-                    )
-                })?;
-                if let Some((_, owner)) = assigned.iter().find(|(existing, _)| *existing == codes) {
-                    bail!(
-                        "custom command {} keybinding {} conflicts with {} in {} routing domain",
-                        command.name,
-                        shortcut_label(&codes),
+                        key.label,
                         owner,
                         routing_domain_name(domain),
                     );
                 }
-                assigned.push((codes, format!(":{}", command.name)));
+                assigned.push((&key.codes, command.name()));
             }
         }
     }
@@ -447,19 +494,7 @@ fn routing_domain_name(domain: RoutingDomain) -> &'static str {
     }
 }
 
-fn parse_keys(keys: &[String]) -> Vec<RuntimeKeySequence> {
-    keys.iter()
-        .map(|key| {
-            let codes = parse_key_sequence(key).expect("validated custom command keybinding");
-            RuntimeKeySequence {
-                label: shortcut_label(&codes),
-                codes,
-            }
-        })
-        .collect()
-}
-
-fn parse_key_sequence(input: &str) -> std::result::Result<Vec<KeyCode>, String> {
+pub(super) fn parse_key_sequence(input: &str) -> std::result::Result<Vec<KeyCode>, String> {
     let tokens = input.split_whitespace().collect::<Vec<_>>();
     if tokens.is_empty() {
         return Err("sequence must not be blank".to_string());
@@ -724,7 +759,7 @@ mod tests {
 
     #[test]
     fn custom_names_and_aliases_share_one_catalog_entry() {
-        let catalog = CommandCatalog::new(vec![custom()]);
+        let catalog = CommandCatalog::new(&KeysConfig::default(), vec![custom()]);
         let snapshot = snapshot(super::super::CommandSurfaceSnapshot::AddTaskOnly, None);
         let canonical = query_names(&catalog, &snapshot, "dispatch");
         let alias = query_names(&catalog, &snapshot, "custom-dispatch");
@@ -735,7 +770,7 @@ mod tests {
 
     #[test]
     fn session_query_includes_custom_and_built_in_commands() {
-        let catalog = CommandCatalog::new(vec![custom()]);
+        let catalog = CommandCatalog::new(&KeysConfig::default(), vec![custom()]);
         let task_id = crate::test_support::task_id("catalog-query-task");
         let snapshot = snapshot(
             super::super::CommandSurfaceSnapshot::List {
@@ -760,7 +795,7 @@ mod tests {
 
     #[test]
     fn custom_keybindings_resolve_in_both_contexts() {
-        let catalog = CommandCatalog::new(vec![custom()]);
+        let catalog = CommandCatalog::new(&KeysConfig::default(), vec![custom()]);
         for context in [CommandContext::Normal, CommandContext::Detail] {
             assert_eq!(
                 resolve_catalog_shortcut(&catalog, context, &[KeyCode::Char('z')]),
@@ -796,7 +831,7 @@ mod tests {
             command.target = target;
             commands.push(command);
         }
-        let catalog = CommandCatalog::new(commands);
+        let catalog = CommandCatalog::new(&KeysConfig::default(), commands);
         let commands = catalog
             .commands(CommandContext::Normal)
             .into_iter()
@@ -1257,8 +1292,9 @@ mod tests {
         let mut long = custom();
         long.name = "long".to_string();
         long.keys = vec!["z x".to_string()];
-        validate_custom_command_keys(&[short.clone(), long.clone()]).unwrap();
-        let catalog = CommandCatalog::new(vec![short, long]);
+        validate_custom_command_keys(&KeysConfig::default(), &[short.clone(), long.clone()])
+            .unwrap();
+        let catalog = CommandCatalog::new(&KeysConfig::default(), vec![short, long]);
         assert_eq!(
             catalog.resolve_shortcut_in_domain(RoutingDomain::Normal, &[KeyCode::Char('z')]),
             CatalogShortcutLookup::Ambiguous(CommandHandler::Custom(0))
@@ -1276,7 +1312,7 @@ mod tests {
     fn detail_keybindings_override_inherited_keys() {
         let mut command = custom();
         command.detail_keys = Some(vec!["Z".to_string()]);
-        let catalog = CommandCatalog::new(vec![command]);
+        let catalog = CommandCatalog::new(&KeysConfig::default(), vec![command]);
 
         assert_eq!(
             resolve_catalog_shortcut(

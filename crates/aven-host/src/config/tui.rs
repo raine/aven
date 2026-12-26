@@ -4,6 +4,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::custom_commands::CustomTuiCommandConfig;
+use super::keys::KeysConfig;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TuiConfig {
@@ -15,6 +16,9 @@ pub struct TuiConfig {
     pub columns: Vec<TaskColumnConfig>,
     #[serde(default)]
     pub commands: Vec<CustomTuiCommandConfig>,
+    /// Shortcuts for built-in commands, applied over the defaults.
+    #[serde(default, skip_serializing_if = "KeysConfig::is_empty")]
+    pub keys: KeysConfig,
     #[serde(default)]
     pub appearance: TuiAppearance,
 }
@@ -37,6 +41,7 @@ impl Default for TuiConfig {
             sidebar: SidebarConfig::default(),
             columns: default_task_columns(),
             commands: Vec::new(),
+            keys: KeysConfig::default(),
             appearance: TuiAppearance::Auto,
         }
     }

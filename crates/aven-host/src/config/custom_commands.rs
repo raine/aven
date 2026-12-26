@@ -5,6 +5,8 @@ use std::sync::OnceLock;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
+use super::keys::KeysConfig;
+
 pub const DEFAULT_CUSTOM_COMMAND_TIMEOUT_SECONDS: u64 = 300;
 pub(super) const MAX_CUSTOM_COMMAND_TIMEOUT_SECONDS: u64 = 86_400;
 
@@ -145,7 +147,9 @@ pub enum CustomTuiCommandSuccess {
 /// The TUI's command catalogue, which custom commands must not collide with.
 pub struct TuiCommandRules {
     pub built_in_names: fn() -> Vec<&'static str>,
-    pub validate_keys: fn(&[CustomTuiCommandConfig]) -> Result<()>,
+    /// Checks custom command keys against the built-in keys left in effect by
+    /// `tui.keys`.
+    pub validate_keys: fn(&KeysConfig, &[CustomTuiCommandConfig]) -> Result<()>,
 }
 
 static TUI_COMMAND_RULES: OnceLock<TuiCommandRules> = OnceLock::new();
@@ -156,7 +160,7 @@ pub fn install_tui_command_rules(rules: TuiCommandRules) {
     let _ = TUI_COMMAND_RULES.set(rules);
 }
 
-pub(super) fn validate(commands: &[CustomTuiCommandConfig]) -> Result<()> {
+pub(super) fn validate(keys: &KeysConfig, commands: &[CustomTuiCommandConfig]) -> Result<()> {
     let rules = TUI_COMMAND_RULES.get();
     let mut command_names = rules
         .map(|rules| (rules.built_in_names)())
@@ -230,7 +234,7 @@ pub(super) fn validate(commands: &[CustomTuiCommandConfig]) -> Result<()> {
         }
     }
     match rules {
-        Some(rules) => (rules.validate_keys)(commands),
+        Some(rules) => (rules.validate_keys)(keys, commands),
         None => Ok(()),
     }
 }

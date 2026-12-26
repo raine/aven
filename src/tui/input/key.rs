@@ -34,6 +34,8 @@ pub(crate) struct KeyRouteState {
     pub(crate) detail_overlay: bool,
     pub(crate) add_task_image_target: bool,
     pub(crate) list_navigation: bool,
+    /// The configuration decides what this key does.
+    pub(crate) reassigned: bool,
     pub(crate) reminder_hint_visible: bool,
     pub(crate) reminder_hint_can_ask: bool,
 }
@@ -57,6 +59,7 @@ pub(crate) fn route_key(key: KeyEvent, state: KeyRouteState, terminal_height: u1
     if key.code == KeyCode::Char(':')
         && matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
         && !state.shortcut_pending
+        && !state.reassigned
         && (!state.overlay_captures || state.detail_overlay)
     {
         return KeyInput::Action(Action::BeginCommand);
@@ -91,8 +94,8 @@ pub(crate) fn route_key(key: KeyEvent, state: KeyRouteState, terminal_height: u1
     }
     if state.list_navigation {
         let page = match (key.code, key.modifiers) {
-            (KeyCode::PageDown, KeyModifiers::NONE) => Some((1, false)),
-            (KeyCode::PageUp, KeyModifiers::NONE) => Some((-1, false)),
+            (KeyCode::PageDown, KeyModifiers::NONE) if !state.reassigned => Some((1, false)),
+            (KeyCode::PageUp, KeyModifiers::NONE) if !state.reassigned => Some((-1, false)),
             (KeyCode::Char('d'), modifiers) if modifiers.contains(KeyModifiers::CONTROL) => {
                 Some((1, true))
             }

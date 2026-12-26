@@ -225,6 +225,7 @@ impl App {
         }
         let relationship = self.focused_relationship();
         let domain = target.routing_domain();
+        let reassigned = self.key_is_reassigned(key);
         let mut parent_fallback = self.pending_shortcut.clone();
         let parent_fallback_action = match parent_fallback.resolve_detail_in_domain(
             key,
@@ -383,6 +384,7 @@ impl App {
                 self.show_detail(scroll);
                 Ok(true)
             }
+            DetailShortcutResolution::PassThrough if reassigned => Ok(false),
             DetailShortcutResolution::PassThrough if relationship.is_some() => {
                 self.set_warning("focused relationship does not support that key");
                 self.show_detail(scroll);
@@ -408,9 +410,31 @@ impl App {
             detail.set_scroll(scroll);
         }
 
-        if matches!(action, Action::Undo | Action::ReturnToLastChange) {
+        if matches!(
+            action,
+            Action::Undo | Action::ReturnToLastChange | Action::BeginCommand
+        ) {
             self.execute(action).await?;
             return Ok(());
+        }
+
+        if let DetailTargetId::Attachment { attachment_id } = target {
+            match action {
+                Action::OpenAttachment => {
+                    self.open_attachment_externally(attachment_id).await;
+                    self.show_detail(scroll);
+                    return Ok(());
+                }
+                Action::SaveAttachment => {
+                    self.begin_save_attachment(attachment_id, scroll);
+                    return Ok(());
+                }
+                Action::DeleteAttachment => {
+                    self.begin_delete_attachment(attachment_id, scroll);
+                    return Ok(());
+                }
+                _ => {}
+            }
         }
 
         let DetailTargetId::Task { section, task_id } = target else {
@@ -501,9 +525,16 @@ impl App {
                 if self.store.view_state.query == TaskQuery::Recurring
                     && action == Action::BeginStatusPicker
                 {
-                    self.set_info(
-                        "Status applies to occurrence tasks. Press Enter to open the current occurrence",
+                    let enter_reassigned = self.command_catalog.reassigns(
+                        crate::tui::event::RoutingDomain::DetailParent,
+                        None,
+                        &[KeyCode::Enter],
                     );
+                    self.set_info(if enter_reassigned {
+                        "Status applies to occurrence tasks"
+                    } else {
+                        "Status applies to occurrence tasks. Press Enter to open the current occurrence"
+                    });
                     if let Some(detail) = self.detail.state_mut() {
                         detail.set_scroll(scroll);
                     }
@@ -589,14 +620,16 @@ impl App {
             self.show_detail(scroll);
             return Ok(());
         }
+        let reassigned = self.key_is_reassigned(key);
         if self.store.view_state.query == TaskQuery::Recurring
+            && !reassigned
             && key.code == KeyCode::Enter
             && key.modifiers.is_empty()
         {
             self.open_recurrence_occurrence().await?;
             return Ok(());
         }
-        if key.code == KeyCode::Char('q') && key.modifiers.is_empty() {
+        if key.code == KeyCode::Char('q') && key.modifiers.is_empty() && !reassigned {
             self.close_detail_session().await?;
             return Ok(());
         }
@@ -633,14 +666,21 @@ impl App {
             self.show_detail(scroll);
             return Ok(());
         }
-        if self.pending_shortcut.is_empty()
-            && self
-                .command_catalog
-                .custom_shortcut_starts_with(crate::tui::event::CommandContext::Detail, &[key.code])
-            && self
+        if self.pending_shortcut.is_empty() && reassigned {
+            if self
                 .handle_focused_detail_shortcut(key, scroll, terminal_size)
                 .await?
-        {
+            {
+                return Ok(());
+            }
+            if let Some(outcome) = self
+                .handle_detail_shortcut(key, scroll, terminal_size)
+                .await?
+            {
+                self.overlay = outcome;
+                return Ok(());
+            }
+            self.show_detail(scroll);
             return Ok(());
         }
         if !self.pending_shortcut.is_empty()

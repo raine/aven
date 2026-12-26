@@ -180,17 +180,20 @@ pub(super) fn dialog_hint_width(items: &[(&str, &str)]) -> usize {
         + gaps
 }
 
-pub(super) fn dialog_hint_line(theme: &Theme, items: &[(&str, &str)]) -> Line<'static> {
+pub(super) fn dialog_hint_line<K: AsRef<str>, L: AsRef<str>>(
+    theme: &Theme,
+    items: &[(K, L)],
+) -> Line<'static> {
     let mut spans = Vec::new();
     for (index, (key, label)) in items.iter().enumerate() {
         if index > 0 {
             spans.push(Span::styled("  ", theme.muted()));
         }
         spans.push(Span::styled(
-            key.to_string(),
+            key.as_ref().to_string(),
             Style::new().fg(theme.fg).add_modifier(Modifier::BOLD),
         ));
-        spans.push(Span::styled(format!(" {label}"), theme.muted()));
+        spans.push(Span::styled(format!(" {}", label.as_ref()), theme.muted()));
     }
     Line::from(spans)
 }

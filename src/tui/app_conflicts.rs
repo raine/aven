@@ -67,6 +67,10 @@ impl App {
             self.set_info(format!("{} has no unresolved conflicts", item.display_ref));
             return Ok(());
         }
+        let resolve = self.command_catalog.hint_text(
+            crate::tui::event::RoutingDomain::DetailParent,
+            &[("c a", "current"), ("c r", "incoming"), ("c m", "manual")],
+        );
         let mut lines = Vec::new();
         for target in &targets {
             lines.push(target.field.clone());
@@ -78,7 +82,9 @@ impl App {
                 "incoming: {}",
                 crate::tui::time::conflict_value_display(&target.field, &target.remote_value)
             ));
-            lines.push("resolve: c a current · c r incoming · c m manual".to_string());
+            if !resolve.is_empty() {
+                lines.push(format!("resolve: {resolve}"));
+            }
             lines.push(String::new());
         }
         if lines.last().is_some_and(String::is_empty) {

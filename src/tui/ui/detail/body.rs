@@ -50,8 +50,10 @@ pub(super) enum DetailBodyBlock {
         height: u16,
     },
 }
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_detail_body_document(
     theme: &Theme,
+    catalog: &crate::tui::event::CommandCatalog,
     item: &TaskListItem,
     epic_children: &[DetailEpicChild],
     width: usize,
@@ -236,6 +238,7 @@ pub(super) fn build_detail_body_document(
     section_body_indices.push(lines.len());
     extend_detail_note_section(
         theme,
+        catalog,
         &mut lines,
         &mut interactive_rows,
         &mut hyperlinks,
@@ -298,28 +301,35 @@ pub(super) fn build_detail_body_document(
 
 pub(super) fn extend_detail_note_section(
     theme: &Theme,
+    catalog: &crate::tui::event::CommandCatalog,
     lines: &mut Vec<Line<'static>>,
     rows: &mut Vec<DetailInteractiveRow>,
     hyperlinks: &mut Vec<DetailHyperlink>,
     item: &TaskListItem,
     width: usize,
 ) {
-    let mut header = vec![
-        Span::styled("NOTES", theme.dim().add_modifier(Modifier::BOLD)),
-        Span::styled(" (", theme.dim()),
-        Span::styled("n", keycap_style(theme)),
-        Span::styled(" add", theme.dim()),
-    ];
+    use crate::tui::event::RoutingDomain;
+    let mut hints = vec![catalog.hint(RoutingDomain::DetailParent, "n", "add")];
     if !item.notes.is_empty() && width >= 42 {
-        header.extend([
-            Span::styled(" · ", theme.dim()),
-            Span::styled("e", keycap_style(theme)),
-            Span::styled(" edit · ", theme.dim()),
-            Span::styled("D", keycap_style(theme)),
-            Span::styled(" delete", theme.dim()),
-        ]);
+        hints.push(catalog.hint(RoutingDomain::DetailPassive, "e", "edit"));
+        hints.push(catalog.hint(RoutingDomain::DetailPassive, "D", "delete"));
     }
-    header.push(Span::styled(")", theme.dim()));
+    let mut header = vec![Span::styled(
+        "NOTES",
+        theme.dim().add_modifier(Modifier::BOLD),
+    )];
+    let mut separator = " (";
+    for (keys, label) in hints.into_iter().flatten() {
+        header.extend([
+            Span::styled(separator, theme.dim()),
+            Span::styled(keys, keycap_style(theme)),
+            Span::styled(format!(" {label}"), theme.dim()),
+        ]);
+        separator = " · ";
+    }
+    if header.len() > 1 {
+        header.push(Span::styled(")", theme.dim()));
+    }
     lines.push(Line::from(header));
     if item.notes.is_empty() {
         lines.push(Line::from(Span::styled("none", theme.muted())));

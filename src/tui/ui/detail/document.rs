@@ -38,6 +38,7 @@ pub(super) struct DetailContentLayout {
 
 #[derive(Clone, Copy)]
 pub(crate) struct DetailRenderContext<'a> {
+    pub(crate) catalog: &'a crate::tui::event::CommandCatalog,
     pub(crate) theme: &'a Theme,
     pub(crate) terminal_area: Rect,
     pub(crate) scroll: u16,
@@ -113,6 +114,7 @@ impl DetailBodyGeometry {
         let epic_children = detail_epic_children(item, context.removed_epic_child);
         let body = build_detail_body_document(
             context.theme,
+            context.catalog,
             item,
             &epic_children,
             content_width,
@@ -268,6 +270,7 @@ impl DetailDocument {
             render_detail_metadata(
                 frame,
                 theme,
+                context.catalog,
                 item,
                 &self.geometry.epic_children,
                 self.layout.metadata_area,

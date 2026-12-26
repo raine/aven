@@ -34,7 +34,9 @@ fn buffer_text(backend: &TestBackend) -> String {
 fn render_non_help_overlay_content(frame: &mut Frame, overlay: &OverlayView<'_>) {
     let theme = &Theme::dark();
     match overlay {
-        OverlayView::Onboarding { .. } => render_onboarding(frame, theme),
+        OverlayView::Onboarding { .. } => {
+            render_onboarding(frame, theme, &crate::tui::event::CommandCatalog::default())
+        }
         OverlayView::Search {
             input,
             cursor,

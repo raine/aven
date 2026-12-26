@@ -188,24 +188,28 @@ impl App {
                 }
             }
             Action::SetStatus(_) | Action::BeginStatusPicker => {
-                self.set_info(
-                    "recurring rows select a series. press enter to open its occurrence before changing status.",
-                );
+                self.set_info(format!(
+                    "recurring rows select a series. {} to open its occurrence before changing status.",
+                    self.open_row_hint()
+                ));
             }
             Action::ToggleMarkSelected | Action::ToggleMarkAllInView => {
-                self.set_info(
-                    "recurring rows select series and cannot be marked. press enter to open an occurrence.",
-                );
+                self.set_info(format!(
+                    "recurring rows select series and cannot be marked. {} to open an occurrence.",
+                    self.open_row_hint()
+                ));
             }
             Action::Delete => {
-                self.set_info(
-                    "recurring rows select a series. use t r s to stop future occurrences with confirmation.",
-                );
+                self.set_info(format!(
+                    "recurring rows select a series. use {} to stop future occurrences with confirmation.",
+                    self.list_key_or_name("t r s", ":recurrence-stop")
+                ));
             }
             Action::Restore => {
-                self.set_info(
-                    "recurring rows select a series. use the recurring lifecycle filter and t r r to resume a paused series.",
-                );
+                self.set_info(format!(
+                    "recurring rows select a series. use the recurring lifecycle filter and {} to resume a paused series.",
+                    self.list_key_or_name("t r r", ":recurrence-resume")
+                ));
             }
             Action::CopyTaskTitle
             | Action::CopyTaskDescription
@@ -218,13 +222,28 @@ impl App {
             | Action::BeginRemoveRelated
             | Action::SetPriority(_)
             | Action::CyclePriority(_) => {
-                self.set_info(
-                    "recurring rows select a series. press enter to open its occurrence for task commands.",
-                );
+                self.set_info(format!(
+                    "recurring rows select a series. {} to open its occurrence for task commands.",
+                    self.open_row_hint()
+                ));
             }
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    fn list_key_or_name(&self, default: &str, name: &str) -> String {
+        self.command_catalog
+            .key_hint(crate::tui::event::RoutingDomain::Normal, default)
+            .unwrap_or_else(|| name.to_string())
+    }
+
+    fn open_row_hint(&self) -> String {
+        match self.list_key_or_name("Enter", ":detail").as_str() {
+            "Enter" => "press enter".to_string(),
+            ":detail" => "use :detail".to_string(),
+            key => format!("press {key}"),
+        }
     }
 
     pub(super) async fn open_recurrence_occurrence(&mut self) -> Result<()> {

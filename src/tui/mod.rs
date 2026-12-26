@@ -219,6 +219,7 @@ async fn run_with_welcome_intro(
                 }
                 launch::TuiStartup::AddTaskOnly { .. } => unreachable!(),
             }
+            app.report_key_problems();
             let mut terminal = TerminalSession::init()?;
             let result = app.run(terminal.terminal_mut()).await;
             let restore_result = terminal.restore();

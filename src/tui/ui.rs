@@ -284,10 +284,10 @@ fn render_surface(
     ) {
         if let Some(intro) = view.onboarding_intro {
             render_onboarding_splash(frame, theme, intro);
-            render_onboarding_raised(frame, theme, intro.dialog_reveal);
+            render_onboarding_raised(frame, theme, &view.command_catalog, intro.dialog_reveal);
         } else {
             render_dimmed_onboarding_splash(frame, theme);
-            render_onboarding(frame, theme);
+            render_onboarding(frame, theme, &view.command_catalog);
         }
         return;
     }
@@ -311,6 +311,7 @@ fn render_surface(
         render_main_surface(
             frame,
             theme,
+            &view.command_catalog,
             store,
             widgets,
             list,
@@ -344,6 +345,7 @@ fn render_surface(
             render_main_surface(
                 frame,
                 theme,
+                &view.command_catalog,
                 store,
                 widgets,
                 list,
@@ -355,6 +357,7 @@ fn render_surface(
             render_main_surface(
                 frame,
                 theme,
+                &view.command_catalog,
                 store,
                 widgets,
                 list,
@@ -406,6 +409,7 @@ fn render_surface(
     frame.render_widget(
         footer_bar(
             theme,
+            &view.command_catalog,
             footer_mode,
             footer.width,
             view.visible_marked_task_count,
@@ -416,12 +420,19 @@ fn render_surface(
     if view.detail_underlay {
         if store.view_state.query == TaskQuery::Recurring {
             if let Some(detail) = store.recurrence_detail.as_ref() {
-                render_recurrence_detail(frame, theme, detail, detail_underlay_scroll(view));
+                render_recurrence_detail(
+                    frame,
+                    theme,
+                    &view.command_catalog,
+                    detail,
+                    detail_underlay_scroll(view),
+                );
             }
         } else {
             render_detail_underlay(
                 frame,
                 theme,
+                &view.command_catalog,
                 store,
                 widgets,
                 list.selected_task(),
@@ -442,14 +453,25 @@ fn render_surface(
             FooterChoiceMode::Status => FooterMode::StatusChoice,
             FooterChoiceMode::Priority => FooterMode::PriorityChoice,
         });
-        let custom_commands = matches!(
+        let custom_commands = view.command_catalog.custom_shortcut_starts_with(
+            crate::tui::event::CommandContext::Normal,
+            &[crossterm::event::KeyCode::Char('z')],
+        ) && matches!(
             view.command_catalog.resolve_shortcut_in_domain(
                 crate::tui::event::RoutingDomain::Normal,
                 &[crossterm::event::KeyCode::Char('z')],
             ),
             crate::tui::event::CatalogShortcutLookup::Prefix
         );
-        render_triage(frame, theme, store, triage, choice, custom_commands);
+        render_triage(
+            frame,
+            theme,
+            &view.command_catalog,
+            store,
+            triage,
+            choice,
+            custom_commands,
+        );
     }
     if let Some(overlay) = &view.overlay {
         render_overlay(
@@ -497,6 +519,7 @@ pub(crate) fn main_list_page_rows(store: &TuiStore, area: ratatui::layout::Rect)
 fn render_main_surface(
     frame: &mut Frame,
     theme: &Theme,
+    catalog: &crate::tui::event::CommandCatalog,
     store: &TuiStore,
     _widgets: &mut WidgetState,
     list: &mut ListSurface,
@@ -505,15 +528,16 @@ fn render_main_surface(
     inline_title_editor: Option<&TextInputView>,
 ) {
     if store.view_state.query == TaskQuery::RecentActions {
-        render_recent_actions(frame, theme, store, list, focus, area);
+        render_recent_actions(frame, theme, catalog, store, list, focus, area);
     } else if store.view_state.query == TaskQuery::Recurring {
-        render_recurrence_series(frame, theme, store, list, focus, area);
+        render_recurrence_series(frame, theme, catalog, store, list, focus, area);
     } else if store.view_state.is_columns() {
         let marked_task_ids = list.marked_task_ids().clone();
         let column_drag = list.column_drag().cloned();
         render_columns(
             frame,
             theme,
+            catalog,
             store,
             list.table_state_mut(),
             focus,
@@ -525,7 +549,16 @@ fn render_main_surface(
             },
         );
     } else {
-        render_tasks(frame, theme, store, list, focus, area, inline_title_editor);
+        render_tasks(
+            frame,
+            theme,
+            catalog,
+            store,
+            list,
+            focus,
+            area,
+            inline_title_editor,
+        );
     }
 }
 
@@ -927,16 +960,23 @@ fn render_overlay_content(
     theme: &Theme,
     overlay: &OverlayView,
     inline_title_editor: bool,
-    _command_catalog: &crate::tui::event::CommandCatalog,
+    command_catalog: &crate::tui::event::CommandCatalog,
     _has_primary_task: bool,
     undo_description: &str,
 ) {
     match overlay {
-        OverlayView::Onboarding { .. } => render_onboarding(frame, theme),
-        OverlayView::Help { scroll } => render_help(frame, theme, *scroll, undo_description),
-        OverlayView::DetailHelp { scroll } => {
-            render_detail_help(frame, theme, *scroll, None, undo_description)
+        OverlayView::Onboarding { .. } => render_onboarding(frame, theme, command_catalog),
+        OverlayView::Help { scroll } => {
+            render_help(frame, theme, command_catalog, *scroll, undo_description)
         }
+        OverlayView::DetailHelp { scroll } => render_detail_help(
+            frame,
+            theme,
+            command_catalog,
+            *scroll,
+            None,
+            undo_description,
+        ),
         OverlayView::Search {
             input,
             cursor,
@@ -1055,6 +1095,7 @@ fn render_overlay(
         render_detail_underlay(
             frame,
             theme,
+            command_catalog,
             store,
             widgets,
             list.selected_task(),
@@ -1077,6 +1118,7 @@ fn render_overlay(
         render_detail_help(
             frame,
             theme,
+            command_catalog,
             *scroll,
             focused_detail_target,
             undo_description,

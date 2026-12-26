@@ -447,6 +447,7 @@ fn epic_child_dependency_rows_share_the_child_hit_target() {
     let children = detail_epic_children(&item, None);
     let body = build_detail_body_document(
         &Theme::dark(),
+        &crate::tui::event::CommandCatalog::default(),
         &item,
         &children,
         80,
@@ -482,6 +483,7 @@ fn removed_epic_child_is_labeled_and_excluded_from_counts() {
     let children = detail_epic_children(&item, Some(&removed));
     let body = build_detail_body_document(
         &Theme::dark(),
+        &crate::tui::event::CommandCatalog::default(),
         &item,
         &children,
         80,
@@ -510,6 +512,7 @@ fn linked_references_use_their_own_project_color_and_dim_suffix() {
     let children = detail_epic_children(&item, None);
     let body = build_detail_body_document(
         &Theme::dark(),
+        &crate::tui::event::CommandCatalog::default(),
         &item,
         &children,
         120,
@@ -547,6 +550,7 @@ fn legitimate_removed_suffix_remains_a_live_epic_child_title() {
     let children = detail_epic_children(&item, None);
     let body = build_detail_body_document(
         &Theme::dark(),
+        &crate::tui::event::CommandCatalog::default(),
         &item,
         &children,
         80,

@@ -299,3 +299,32 @@ async fn direct_attachment_save_resolution_requires_captured_bytes() {
 
     assert!(matches!(resolved, Err(reason) if reason == "attachment bytes are unavailable"));
 }
+
+#[tokio::test]
+async fn a_configured_key_saves_and_deletes_the_focused_attachment() {
+    let (_dir, _pool, mut app, _selected, attachment_id) = setup_attachment().await;
+    let mut config = app.intake.config().clone();
+    for (key, command) in [("x", "attachment-save"), ("z d", "attachment-delete")] {
+        config.tui.keys.entries.push(crate::config::KeyEntry {
+            key: key.to_string(),
+            command: command.to_string(),
+        });
+    }
+    app.set_config(config);
+    let focus = Some(DetailTargetId::Attachment { attachment_id });
+
+    app.detail.state_mut().unwrap().focused_target = focus.clone();
+    app.dispatch_key(key(KeyCode::Char('x')), (120, 40).into())
+        .await
+        .unwrap();
+    assert!(matches!(app.overlay, Some(OverlayState::TextInput(_))));
+
+    app.overlay = None;
+    app.detail.state_mut().unwrap().focused_target = focus;
+    for code in ['z', 'd'] {
+        app.dispatch_key(key(KeyCode::Char(code)), (120, 40).into())
+            .await
+            .unwrap();
+    }
+    assert!(matches!(app.overlay, Some(OverlayState::Confirm(_))));
+}

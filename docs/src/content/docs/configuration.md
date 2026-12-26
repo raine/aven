@@ -440,6 +440,51 @@ Customize lane names, order, and grouping by editing this list. Each fixed statu
 
 The first status in each lane is its movement destination. For example, moving a task into the default Done lane sets its status to `done`. Choosing the lane a task already occupies preserves its existing status, including `canceled` within Done.
 
+## TUI keys
+
+`tui.keys` changes the keys of built-in TUI commands. Each entry maps a key to a
+command name, or to `none` to unbind the key:
+
+```yaml
+tui:
+  keys:
+    g j: scope-project
+    g p: none
+    J: move-down
+    ";": command
+```
+
+To find a command name, press `:` in the TUI and search. Write the name shown
+there without the leading colon. Aliases are not accepted. Commands without a
+default key, such as `theme`, can be given one.
+
+Keys are written as in [custom command keybindings](/custom-commands/#keybindings):
+case-sensitive, with spaces between the keys of a sequence. `Esc` and `?` are
+reserved. Quote keys that YAML treats as punctuation, such as `":"`, `"["`, and
+`"!"`.
+
+- An entry changes only the key it names. The command keeps its other keys, and
+  several entries can name the same command. To move a command, bind the new key
+  and set the old one to `none`.
+- Binding a key takes it from the built-in command that has it, in the views
+  where the new command is available. Binding `g` replaces every default
+  sequence that starts with `g`, and binding `d j` replaces the default `d`.
+- `none` applies in task lists and in detail. `g: none` unbinds every default
+  `g` sequence.
+- If one entry starts another, such as `g` and `g j`, the shorter one is ignored.
+  This includes `g: none`, so unbind the other `g` sequences one by one.
+- A command with no key still runs from the `:` palette. If you unbind `:`, give
+  `command` another key first.
+- A [custom command](/custom-commands/) keeps its key when an entry wants the
+  same one.
+
+Hints, help, and the palette show the keys in effect. An entry with an unknown
+command or an invalid key is ignored, and the TUI lists the ignored entries at
+startup. Restart the TUI after editing.
+
+Keys inside text fields, dialogs, pickers, the composer, and triage and conflict
+review cannot be changed.
+
 ## Custom TUI commands
 
 `tui.commands` adds trusted local programs to the TUI command palette. Commands

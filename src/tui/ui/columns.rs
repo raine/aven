@@ -198,6 +198,7 @@ pub(super) struct ColumnInteraction<'a> {
 pub(super) fn render_columns(
     frame: &mut Frame,
     theme: &Theme,
+    catalog: &crate::tui::event::CommandCatalog,
     store: &TuiStore,
     table_state: &mut TableState,
     focus: Focus,
@@ -359,7 +360,7 @@ pub(super) fn render_columns(
             layout.board.height.saturating_sub(HEADER_HEIGHT),
         );
         let state = super::empty_state::column_board_empty_state(store);
-        super::empty_state::render_empty_state(frame, theme, body, state);
+        super::empty_state::render_empty_state(frame, theme, catalog, body, state);
     }
     if layout.preview.height > 0 {
         render_task_preview(frame, theme, store, table_state.selected(), layout.preview);

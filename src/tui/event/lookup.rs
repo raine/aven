@@ -1,8 +1,9 @@
 use crossterm::event::KeyCode;
-use unicode_width::UnicodeWidthStr;
 
-use super::{Action, BuiltInCommand, CommandContext, KeySequence};
+#[cfg(test)]
+use super::{Action, BuiltInCommand, CommandContext};
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ShortcutLookup {
     Found(Action),
@@ -13,7 +14,9 @@ pub(crate) enum ShortcutLookup {
 
 pub(crate) fn key_label(code: KeyCode) -> String {
     match code {
+        KeyCode::Char(' ') => "Space".to_string(),
         KeyCode::Char(ch) => ch.to_string(),
+        KeyCode::F(number) => format!("F{number}"),
         KeyCode::Enter => "Enter".to_string(),
         KeyCode::Esc => "Esc".to_string(),
         KeyCode::Backspace => "Backspace".to_string(),
@@ -37,19 +40,7 @@ pub(crate) fn shortcut_label(codes: &[KeyCode]) -> String {
         .join(" ")
 }
 
-pub(crate) fn preferred_shortcut_label(
-    action: Action,
-    context: CommandContext,
-) -> Option<&'static str> {
-    context
-        .commands()
-        .filter(|command| command.action == action)
-        .flat_map(|command| command.keys(context))
-        .min_by_key(|key| (key.codes.len(), UnicodeWidthStr::width(key.label)))
-        .map(|key| key.label)
-}
-
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn resolve_shortcut_for(context: CommandContext, input: &[KeyCode]) -> ShortcutLookup {
     let domain = match context {
         CommandContext::Normal => super::RoutingDomain::Normal,
@@ -71,7 +62,7 @@ pub(crate) fn resolve_shortcut_for(context: CommandContext, input: &[KeyCode]) -
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn resolve_shortcut_in_for(
     commands: &[BuiltInCommand],
     context: CommandContext,
@@ -80,6 +71,7 @@ pub(crate) fn resolve_shortcut_in_for(
     resolve_shortcut_iter(commands.iter(), context, input)
 }
 
+#[cfg(test)]
 fn resolve_shortcut_iter<'a>(
     commands: impl IntoIterator<Item = &'a BuiltInCommand>,
     context: CommandContext,
@@ -93,7 +85,7 @@ fn resolve_shortcut_iter<'a>(
     let mut prefix = false;
 
     for command in commands {
-        for key in command.keys(context) {
+        for key in command.default_keys(context) {
             if key.codes == input {
                 exact.push(command.action);
             } else if key.codes.starts_with(input) {
@@ -109,35 +101,4 @@ fn resolve_shortcut_iter<'a>(
         ([], true) => ShortcutLookup::Prefix,
         ([], false) => ShortcutLookup::Missing,
     }
-}
-
-#[allow(dead_code)]
-pub(crate) fn prefix_hint_commands(
-    context: CommandContext,
-    pending: &[String],
-) -> Vec<(&'static BuiltInCommand, &'static KeySequence, String)> {
-    context
-        .commands()
-        .flat_map(|command| {
-            command.keys(context).iter().filter_map(move |key| {
-                if key.codes.len() <= pending.len() {
-                    return None;
-                }
-                let labels = key
-                    .codes
-                    .iter()
-                    .map(|code| key_label(*code))
-                    .collect::<Vec<_>>();
-                if labels.len() <= pending.len()
-                    || !labels
-                        .iter()
-                        .zip(pending.iter())
-                        .all(|(actual, expected)| actual == expected)
-                {
-                    return None;
-                }
-                Some((command, key, labels[pending.len()..].join(" ")))
-            })
-        })
-        .collect()
 }

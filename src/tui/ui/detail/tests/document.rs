@@ -19,6 +19,7 @@ fn detail_document_projections_share_semantic_body_geometry() {
     let children = detail_epic_children(&item, None);
     let body = build_detail_body_document(
         &Theme::dark(),
+        &crate::tui::event::CommandCatalog::default(),
         &item,
         &children,
         42,
@@ -183,6 +184,7 @@ fn cached_geometry_accepts_frame_specific_detail_styles() {
     let expanded_sections = BTreeSet::new();
     let images = DetailInlineImageContext::default();
     let base = DetailRenderContext {
+        catalog: &crate::tui::event::CommandCatalog::default(),
         theme: &Theme::dark(),
         terminal_area: Rect::new(0, 0, 80, 24),
         scroll: 0,
@@ -212,6 +214,7 @@ fn cached_geometry_accepts_frame_specific_detail_styles() {
         ..images.clone()
     };
     let styled = DetailRenderContext {
+        catalog: &crate::tui::event::CommandCatalog::default(),
         theme: &Theme::dark(),
         terminal_area: base.terminal_area,
         scroll: 0,
@@ -235,6 +238,7 @@ fn cached_geometry_invalidates_for_semantic_detail_changes() {
     let expanded_sections = BTreeSet::new();
     let images = DetailInlineImageContext::default();
     let base = DetailRenderContext {
+        catalog: &crate::tui::event::CommandCatalog::default(),
         theme: &Theme::dark(),
         terminal_area: Rect::new(0, 0, 80, 24),
         scroll: 0,
@@ -252,6 +256,7 @@ fn cached_geometry_invalidates_for_semantic_detail_changes() {
     assert!(document.matches_frame(&item, &base));
 
     let changed_context = DetailRenderContext {
+        catalog: &crate::tui::event::CommandCatalog::default(),
         theme: &Theme::dark(),
         detail_revision: DetailRevision::next(),
         ..base
@@ -277,6 +282,7 @@ fn cached_geometry_invalidates_for_semantic_detail_changes() {
         status: crate::tui::attachment_controller::PendingAttachmentStatus::Preparing,
     }];
     let pending_context = DetailRenderContext {
+        catalog: &crate::tui::event::CommandCatalog::default(),
         theme: &Theme::dark(),
         pending_attachments: &pending,
         ..base
@@ -291,6 +297,7 @@ fn cached_geometry_invalidates_for_semantic_detail_changes() {
         cursor: 2,
     };
     let editor_context = DetailRenderContext {
+        catalog: &crate::tui::event::CommandCatalog::default(),
         theme: &Theme::dark(),
         inline_title_editor: Some(&editor),
         pending_attachments: &[],
@@ -300,6 +307,7 @@ fn cached_geometry_invalidates_for_semantic_detail_changes() {
 
     let expanded_sections = [DetailSection::DependsOn].into_iter().collect();
     let expanded_context = DetailRenderContext {
+        catalog: &crate::tui::event::CommandCatalog::default(),
         theme: &Theme::dark(),
         expanded_sections: &expanded_sections,
         pending_attachments: &[],
@@ -318,6 +326,7 @@ fn cached_detail_document_rebuilds_only_when_theme_differs() {
 
     let equal = dark.clone();
     let equal_context = DetailRenderContext {
+        catalog: &crate::tui::event::CommandCatalog::default(),
         theme: &equal,
         ..context
     };
@@ -327,6 +336,7 @@ fn cached_detail_document_rebuilds_only_when_theme_differs() {
     let mut changed = Theme::dark();
     changed.accent = ratatui::style::Color::Rgb(1, 2, 3);
     let changed_context = DetailRenderContext {
+        catalog: &crate::tui::event::CommandCatalog::default(),
         theme: &changed,
         ..context
     };

@@ -99,7 +99,9 @@ impl CommandCatalog {
 
     pub(crate) fn query(&self, query: CommandQuery<'_>) -> Vec<CommandCandidate> {
         if let Some((index, spec, argument)) = self.choice_command(query.input) {
-            let command = CatalogCommand::BuiltIn(spec);
+            let Some(command) = self.command(index) else {
+                return Vec::new();
+            };
             if !panel_applicable(command, &query.snapshot.situation()) {
                 return Vec::new();
             }
@@ -526,7 +528,7 @@ fn semantic_band(command: CatalogCommand<'_>) -> usize {
 
 fn catalog_order(command: CatalogCommand<'_>) -> usize {
     match command {
-        CatalogCommand::BuiltIn(spec) => COMMANDS
+        CatalogCommand::BuiltIn { spec, .. } => COMMANDS
             .iter()
             .position(|candidate| candidate.name == spec.name)
             .unwrap_or(usize::MAX),

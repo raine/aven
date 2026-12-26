@@ -107,6 +107,8 @@ or one of these names: `Space`, `Enter`, `Backspace`, `Tab`, `Shift+Tab`,
 `Insert`, and `F1` through `F12`.
 
 Exact collisions with built-in or custom bindings in the same view are invalid.
+Built-in bindings are the ones in effect after [`tui.keys`](/configuration/#tui-keys),
+so setting a built-in key to `none` there frees it for a custom command.
 Prefix overlap is supported, so a command can extend an existing prefix. `Esc`
 and `?` are reserved by TUI input handling. `Up`, `Down`, `PageUp`, and
 `PageDown` scroll the prefix menu and cannot follow a prefix.

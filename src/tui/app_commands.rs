@@ -174,12 +174,12 @@ impl App {
             return Ok(Err("captured workspace is no longer active".to_string()));
         }
         let action = command.action;
-        if let crate::tui::event::CommandAvailability::Disabled(reason) =
-            crate::tui::event::command_availability(
-                crate::tui::event::CatalogCommand::BuiltIn(command),
-                snapshot,
-                &[],
-            )
+        if let crate::tui::event::CommandAvailability::Disabled(reason) = self
+            .command_catalog
+            .built_in(action)
+            .map_or(crate::tui::event::CommandAvailability::Ready, |command| {
+                crate::tui::event::command_availability(command, snapshot, &[])
+            })
             && !matches!(reason, crate::tui::event::CommandDisabled::Other(_))
         {
             return Ok(Err(reason.message().to_string()));

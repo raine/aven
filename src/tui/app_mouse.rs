@@ -206,6 +206,7 @@ impl App {
             let terminal_area = Rect::new(0, 0, terminal_size.width, terminal_size.height);
             if let Some(action) = crate::tui::ui::bulk_footer_action_at(
                 &self.theme,
+                &self.command_catalog,
                 crate::tui::ui::footer_area(terminal_area),
                 marked_task_count,
                 mouse.column,
@@ -560,6 +561,7 @@ impl App {
         }
         let cap = prefix_hint_scroll_cap(
             &self.theme,
+            &self.command_catalog,
             terminal_size.height,
             self.current_routing_domain(),
             &self.pending_shortcut.labels(),

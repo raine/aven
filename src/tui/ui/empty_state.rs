@@ -6,7 +6,7 @@ use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::query::RecurrenceSeriesLifecycleFilter;
-use crate::tui::event::{Action, CommandContext, preferred_shortcut_label};
+use crate::tui::event::{Action, CommandCatalog, CommandContext};
 use crate::tui::store::{
     ClosedTaskVisibility, RefreshHealth, TaskProjectionOrigin, TaskQuery, TaskScope, TaskViewState,
     TuiStore,
@@ -428,7 +428,13 @@ pub(crate) fn column_board_empty_state_for(context: &EmptyStateContext<'_>) -> E
     }
 }
 
-pub(crate) fn render_empty_state(frame: &mut Frame, theme: &Theme, area: Rect, state: EmptyState) {
+pub(crate) fn render_empty_state(
+    frame: &mut Frame,
+    theme: &Theme,
+    catalog: &CommandCatalog,
+    area: Rect,
+    state: EmptyState,
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -437,32 +443,34 @@ pub(crate) fn render_empty_state(frame: &mut Frame, theme: &Theme, area: Rect, s
     let compact = area.width < 28;
     let max_width = usize::from(area.width.saturating_sub(4).max(1));
     let action_line = state.action.and_then(|action| {
-        preferred_shortcut_label(action.action, CommandContext::Normal).map(|key| {
-            let label = if compact {
-                action.compact_label
-            } else {
-                action.label
-            };
-            Line::from(vec![
-                Span::styled(
-                    format!(" {key} "),
-                    Style::new()
-                        .fg(theme.fg)
-                        .bg(theme.bg_raised)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!(
-                        " {}",
-                        truncate_width(
-                            label,
-                            max_width.saturating_sub(UnicodeWidthStr::width(key) + 4),
-                        )
+        catalog
+            .preferred_key(action.action, CommandContext::Normal)
+            .map(|key| {
+                let label = if compact {
+                    action.compact_label
+                } else {
+                    action.label
+                };
+                Line::from(vec![
+                    Span::styled(
+                        format!(" {key} "),
+                        Style::new()
+                            .fg(theme.fg)
+                            .bg(theme.bg_raised)
+                            .add_modifier(Modifier::BOLD),
                     ),
-                    theme.muted(),
-                ),
-            ])
-        })
+                    Span::styled(
+                        format!(
+                            " {}",
+                            truncate_width(
+                                label,
+                                max_width.saturating_sub(UnicodeWidthStr::width(key) + 4),
+                            )
+                        ),
+                        theme.muted(),
+                    ),
+                ])
+            })
     });
 
     let title = truncate_width(state.title, max_width);
@@ -596,7 +604,15 @@ mod tests {
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
-            .draw(|frame| render_empty_state(frame, &Theme::dark(), frame.area(), state))
+            .draw(|frame| {
+                render_empty_state(
+                    frame,
+                    &Theme::dark(),
+                    &CommandCatalog::default(),
+                    frame.area(),
+                    state,
+                )
+            })
             .unwrap();
         terminal.backend().buffer().clone()
     }
@@ -620,14 +636,17 @@ mod tests {
             Action::Refresh,
             Action::ShowConfigInfo,
         ];
+        let catalog = CommandCatalog::default();
         for action in actions {
             assert!(
-                preferred_shortcut_label(action, CommandContext::Normal).is_some(),
+                catalog
+                    .preferred_key(action, CommandContext::Normal)
+                    .is_some(),
                 "missing normal shortcut for {action:?}"
             );
         }
         assert_eq!(
-            preferred_shortcut_label(Action::BeginAddTask, CommandContext::Normal),
+            catalog.preferred_key(Action::BeginAddTask, CommandContext::Normal),
             Some("a")
         );
     }

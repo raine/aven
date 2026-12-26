@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::ids::WorkspaceId;
 
 mod custom_commands;
+mod keys;
 mod paths;
 #[cfg(test)]
 mod test_support;
@@ -18,6 +19,7 @@ pub use custom_commands::{
     CustomTuiCommandConfig, CustomTuiCommandExecution, CustomTuiCommandSuccess,
     CustomTuiCommandTarget, TuiCommandRules, install_tui_command_rules,
 };
+pub use keys::{DesktopConfig, KeyEntry, KeysConfig};
 pub use paths::expand_tilde_from;
 pub use paths::{
     config_dir_path, config_file_path, debug_db_path_from_env, default_db_path,
@@ -62,6 +64,8 @@ pub struct AppConfig {
     pub update: UpdateConfig,
     #[serde(default)]
     pub tui: TuiConfig,
+    #[serde(default, skip_serializing_if = "DesktopConfig::is_empty")]
+    pub desktop: DesktopConfig,
 }
 
 /// The `background` setting.
@@ -391,7 +395,7 @@ impl AppConfig {
     pub fn validate(&self) -> Result<()> {
         tui::validate(&self.tui)?;
         self.reminders.digest_time()?;
-        custom_commands::validate(&self.tui.commands)
+        custom_commands::validate(&self.tui.keys, &self.tui.commands)
     }
 
     pub fn has_project_override(

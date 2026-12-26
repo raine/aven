@@ -132,6 +132,10 @@ fn render_detail(
     widgets.detail_document = Some(document);
 }
 
+/// Layout queries read positions, which do not depend on the keys in effect.
+static GEOMETRY_CATALOG: std::sync::LazyLock<crate::tui::event::CommandCatalog> =
+    std::sync::LazyLock::new(crate::tui::event::CommandCatalog::default);
+
 fn detail_query_context<'a>(
     theme: &'a Theme,
     terminal_width: u16,
@@ -142,6 +146,7 @@ fn detail_query_context<'a>(
 ) -> DetailRenderContext<'a> {
     DetailRenderContext {
         theme,
+        catalog: &GEOMETRY_CATALOG,
         terminal_area: Rect::new(0, 0, terminal_width, terminal_height),
         scroll,
         detail_revision: DetailRevision::UNCACHED,
@@ -322,6 +327,7 @@ fn build_detail_content_model_with_pending(
     let epic_children = detail_epic_children(item, None);
     let body = build_detail_body_document(
         &Theme::dark(),
+        &crate::tui::event::CommandCatalog::default(),
         item,
         &epic_children,
         area.width as usize,
@@ -423,6 +429,7 @@ fn detail_body_lines_with_pending_images(
     let epic_children = detail_epic_children(item, None);
     let body = build_detail_body_document(
         &Theme::dark(),
+        &crate::tui::event::CommandCatalog::default(),
         item,
         &epic_children,
         width,
@@ -463,6 +470,7 @@ fn detail_selectable_document(
     let epic_children = detail_epic_children(item, None);
     let body = build_detail_body_document(
         &Theme::dark(),
+        &crate::tui::event::CommandCatalog::default(),
         item,
         &epic_children,
         width,
@@ -481,6 +489,7 @@ fn detail_section_body_indices(
 ) -> Vec<usize> {
     build_detail_body_document(
         &Theme::dark(),
+        &crate::tui::event::CommandCatalog::default(),
         item,
         &detail_epic_children(item, None),
         width,
@@ -568,6 +577,7 @@ fn dependency_branch_lines(
 fn detail_metadata_lines(item: &TaskListItem, width: usize) -> Vec<Line<'static>> {
     detail_metadata_lines_with_children(
         &Theme::dark(),
+        &crate::tui::event::CommandCatalog::default(),
         item,
         &detail_epic_children(item, None),
         width,
@@ -673,6 +683,7 @@ pub(crate) fn detail_child_task_at_position(
 pub(super) fn render_detail_underlay(
     frame: &mut Frame,
     theme: &Theme,
+    catalog: &crate::tui::event::CommandCatalog,
     store: &TuiStore,
     widgets: &mut WidgetState,
     selected_task: Option<usize>,
@@ -689,6 +700,7 @@ pub(super) fn render_detail_underlay(
     if let Some(task) = store.selected_task(selected_task) {
         let context = DetailRenderContext {
             theme,
+            catalog,
             terminal_area: frame.area(),
             scroll,
             detail_revision: store.tasks.revision(),

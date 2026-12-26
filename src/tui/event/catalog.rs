@@ -35,6 +35,7 @@ pub(crate) struct BuiltInCommand {
     pub(crate) section: &'static str,
     list_keys: &'static [KeySequence],
     detail_keys: &'static [KeySequence],
+    in_detail: bool,
     detail_focus: DetailFocusPolicy,
     pub(crate) action: Action,
     pub(crate) choices: &'static [CommandChoice],
@@ -96,6 +97,7 @@ impl BuiltInCommand {
             section,
             list_keys: keys,
             detail_keys: &[],
+            in_detail: false,
             detail_focus: detail_focus_policy(action),
             action,
             choices: &[],
@@ -188,13 +190,16 @@ impl BuiltInCommand {
             section,
             list_keys,
             detail_keys,
+            in_detail: true,
             detail_focus,
             action,
             choices: &[],
         }
     }
 
-    pub(crate) const fn keys(self, context: CommandContext) -> &'static [KeySequence] {
+    /// The keys this command has before `tui.keys` is applied. Read the keys in
+    /// effect from [`super::CommandCatalog`].
+    pub(crate) const fn default_keys(self, context: CommandContext) -> &'static [KeySequence] {
         match context {
             CommandContext::Normal => self.list_keys,
             CommandContext::Detail => self.detail_keys,
@@ -207,7 +212,7 @@ impl BuiltInCommand {
                 self.action,
                 Action::OpenAttachment | Action::SaveAttachment | Action::DeleteAttachment
             ),
-            CommandContext::Detail => !self.detail_keys.is_empty(),
+            CommandContext::Detail => self.in_detail,
         }
     }
 
@@ -231,6 +236,7 @@ pub(crate) enum CommandContext {
 }
 
 impl CommandContext {
+    #[cfg(test)]
     pub(crate) fn commands(self) -> impl Iterator<Item = &'static BuiltInCommand> {
         COMMANDS
             .iter()

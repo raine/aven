@@ -26,6 +26,7 @@ impl App {
         let inline_images = self.inline_image_context();
         let pending_attachments = self.attachment_controller.views();
         let context = DetailRenderContext {
+            catalog: &self.command_catalog,
             theme: &self.theme,
             terminal_area: Rect::new(0, 0, terminal_size.width, terminal_size.height),
             scroll: detail.scroll(),

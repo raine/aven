@@ -209,7 +209,7 @@ impl ShortcutBuffer {
         key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('e')
     }
 
-    fn with_code(&self, code: KeyCode) -> Vec<KeyCode> {
+    pub(crate) fn with_code(&self, code: KeyCode) -> Vec<KeyCode> {
         let mut sequence = self.codes.clone();
         sequence.push(code);
         sequence

@@ -11,10 +11,11 @@ use super::scroll::{clamp_scroll_start, render_vertical_scrollbar};
 use crate::config::CustomTuiCommandTarget;
 use crate::tui::app::{DetailSection, DetailTargetId};
 use crate::tui::event::{
-    Action, BuiltInCommand, BulkSupport, CatalogCommand, CommandCatalog, CommandContext,
+    Action, BulkSupport, CatalogCommand, CommandCatalog, CommandContext, RoutingDomain,
 };
 use crate::tui::theme::Theme;
 
+/// A help row for keys the detail screen handles, written with default keys.
 struct HelpTopic {
     keys: &'static str,
     description: &'static str,
@@ -331,7 +332,12 @@ fn wrap_help_lines(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>
     wrapped
 }
 
-fn help_layout(theme: &Theme, size: Size, undo_description: &str) -> HelpLayout {
+fn help_layout(
+    theme: &Theme,
+    catalog: &CommandCatalog,
+    size: Size,
+    undo_description: &str,
+) -> HelpLayout {
     let (area, content, text) = help_geometry(size);
     let [left, _, right] = Layout::horizontal([
         Constraint::Ratio(1, 2),
@@ -340,14 +346,14 @@ fn help_layout(theme: &Theme, size: Size, undo_description: &str) -> HelpLayout 
     ])
     .areas(text);
     let columns = if left.width.min(right.width).saturating_sub(14) >= 30 {
-        help_columns_for_widths(theme, (left.width, right.width), undo_description)
+        help_columns_for_widths(theme, catalog, (left.width, right.width), undo_description)
             .into_iter()
             .zip([left, right])
             .map(|(sections, area)| {
                 (
                     area,
                     wrap_help_lines(
-                        help_column_lines(theme, &sections, undo_description),
+                        help_column_lines(theme, catalog, &sections, undo_description),
                         area.width as usize,
                     ),
                 )
@@ -357,7 +363,12 @@ fn help_layout(theme: &Theme, size: Size, undo_description: &str) -> HelpLayout 
         vec![(
             text,
             wrap_help_lines(
-                help_column_lines(theme, CommandContext::Normal.sections(), undo_description),
+                help_column_lines(
+                    theme,
+                    catalog,
+                    CommandContext::Normal.sections(),
+                    undo_description,
+                ),
                 text.width as usize,
             ),
         )]
@@ -371,13 +382,14 @@ fn help_layout(theme: &Theme, size: Size, undo_description: &str) -> HelpLayout 
 
 fn detail_help_layout(
     theme: &Theme,
+    catalog: &CommandCatalog,
     size: Size,
     focused_target: Option<&DetailTargetId>,
     undo_description: &str,
 ) -> HelpLayout {
     let (area, content, text) = help_geometry(size);
     let lines = wrap_help_lines(
-        detail_help_lines_for(theme, focused_target, undo_description),
+        detail_help_lines_for(theme, catalog, focused_target, undo_description),
         text.width as usize,
     );
     HelpLayout {
@@ -387,8 +399,14 @@ fn detail_help_layout(
     }
 }
 
-pub(super) fn render_help(frame: &mut Frame, theme: &Theme, scroll: u16, undo_description: &str) {
-    help_layout(theme, frame.area().as_size(), undo_description).render(
+pub(super) fn render_help(
+    frame: &mut Frame,
+    theme: &Theme,
+    catalog: &CommandCatalog,
+    scroll: u16,
+    undo_description: &str,
+) {
+    help_layout(theme, catalog, frame.area().as_size(), undo_description).render(
         frame,
         theme,
         "Shortcuts",
@@ -399,9 +417,16 @@ pub(super) fn render_help(frame: &mut Frame, theme: &Theme, scroll: u16, undo_de
 #[cfg(test)]
 fn help_columns() -> [Vec<&'static str>; 2] {
     let theme = Theme::dark();
-    let layout = help_layout(&theme, Size::new(270, 30), DEFAULT_UNDO_DESCRIPTION);
+    let catalog = &CommandCatalog::default();
+    let layout = help_layout(
+        &theme,
+        catalog,
+        Size::new(270, 30),
+        DEFAULT_UNDO_DESCRIPTION,
+    );
     help_columns_for_widths(
         &theme,
+        catalog,
         (layout.columns[0].0.width, layout.columns[1].0.width),
         DEFAULT_UNDO_DESCRIPTION,
     )
@@ -409,6 +434,7 @@ fn help_columns() -> [Vec<&'static str>; 2] {
 
 fn help_columns_for_widths(
     theme: &Theme,
+    catalog: &CommandCatalog,
     widths: (u16, u16),
     undo_description: &str,
 ) -> [Vec<&'static str>; 2] {
@@ -418,7 +444,7 @@ fn help_columns_for_widths(
             .sections()
             .iter()
             .map(|section| {
-                let lines = help_column_lines(theme, &[*section], undo_description);
+                let lines = help_column_lines(theme, catalog, &[*section], undo_description);
                 wrap_help_lines(lines, width as usize).len()
             })
             .collect::<Vec<_>>()
@@ -517,6 +543,7 @@ fn focused_epic_child(target: Option<&DetailTargetId>) -> bool {
 pub(super) fn render_detail_help(
     frame: &mut Frame,
     theme: &Theme,
+    catalog: &CommandCatalog,
     scroll: u16,
     focused_target: Option<&DetailTargetId>,
     undo_description: &str,
@@ -529,6 +556,7 @@ pub(super) fn render_detail_help(
     };
     detail_help_layout(
         theme,
+        catalog,
         frame.area().as_size(),
         focused_target,
         undo_description,
@@ -538,26 +566,54 @@ pub(super) fn render_detail_help(
 
 fn detail_help_lines_for(
     theme: &Theme,
+    catalog: &CommandCatalog,
     focused_target: Option<&DetailTargetId>,
     undo_description: &str,
 ) -> Vec<Line<'static>> {
+    let domain = focused_target.map_or(RoutingDomain::DetailParent, DetailTargetId::routing_domain);
     if focused_epic_child(focused_target) {
-        return focused_help_lines(theme, CHILD_DETAIL_HELP_TOPICS, undo_description);
+        return focused_help_lines(
+            theme,
+            catalog,
+            domain,
+            CHILD_DETAIL_HELP_TOPICS,
+            undo_description,
+        );
     }
     if matches!(focused_target, Some(DetailTargetId::Attachment { .. })) {
-        return focused_help_lines(theme, ATTACHMENT_DETAIL_HELP_TOPICS, undo_description);
+        return focused_help_lines(
+            theme,
+            catalog,
+            domain,
+            ATTACHMENT_DETAIL_HELP_TOPICS,
+            undo_description,
+        );
     }
     if matches!(focused_target, Some(DetailTargetId::Note { .. })) {
-        return focused_help_lines(theme, NOTE_DETAIL_HELP_TOPICS, undo_description);
+        return focused_help_lines(
+            theme,
+            catalog,
+            domain,
+            NOTE_DETAIL_HELP_TOPICS,
+            undo_description,
+        );
     }
     if matches!(focused_target, Some(DetailTargetId::Expand { .. })) {
-        return focused_help_lines(theme, DISCLOSURE_DETAIL_HELP_TOPICS, undo_description);
+        return focused_help_lines(
+            theme,
+            catalog,
+            domain,
+            DISCLOSURE_DETAIL_HELP_TOPICS,
+            undo_description,
+        );
     }
-    detail_help_lines(theme, undo_description)
+    detail_help_lines(theme, catalog, undo_description)
 }
 
 fn focused_help_lines(
     theme: &Theme,
+    catalog: &CommandCatalog,
+    domain: RoutingDomain,
     topics: &[HelpTopic],
     undo_description: &str,
 ) -> Vec<Line<'static>> {
@@ -568,70 +624,105 @@ fn focused_help_lines(
             continue;
         }
         sections.push(section);
-        if !lines.is_empty() {
-            lines.push(Line::from(""));
-        }
-        lines.push(Line::from(Span::styled(
-            section,
-            Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
-        )));
-        lines.extend(
-            topics
-                .iter()
-                .filter(|topic| topic.section == section)
-                .map(|topic| detail_help_line(theme, topic, undo_description)),
-        );
+        let rows = topics
+            .iter()
+            .filter(|topic| topic.section == section)
+            .filter_map(|topic| detail_help_line(theme, catalog, domain, topic, undo_description))
+            .collect::<Vec<_>>();
+        push_help_section(theme, &mut lines, section, rows);
     }
     lines
 }
 
-fn detail_help_lines(theme: &Theme, undo_description: &str) -> Vec<Line<'static>> {
+fn push_help_section(
+    theme: &Theme,
+    lines: &mut Vec<Line<'static>>,
+    section: &'static str,
+    rows: Vec<Line<'static>>,
+) {
+    if rows.is_empty() {
+        return;
+    }
+    if !lines.is_empty() {
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(Span::styled(
+        section,
+        Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
+    )));
+    lines.extend(rows);
+}
+
+fn detail_help_lines(
+    theme: &Theme,
+    catalog: &CommandCatalog,
+    undo_description: &str,
+) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for section in CommandContext::Detail.sections() {
-        let fixed = DETAIL_HELP_TOPICS
+        let mut rows = DETAIL_HELP_TOPICS
             .iter()
             .filter(|topic| topic.section == *section)
-            .collect::<Vec<_>>();
-        let commands = CommandContext::Detail
-            .commands()
-            .filter(|command| {
-                command.section == *section && !command.keys(CommandContext::Detail).is_empty()
+            .filter_map(|topic| {
+                let domain = RoutingDomain::DetailParent;
+                detail_help_line(theme, catalog, domain, topic, undo_description)
             })
             .collect::<Vec<_>>();
-        if fixed.is_empty() && commands.is_empty() {
-            continue;
-        }
-        if !lines.is_empty() {
-            lines.push(Line::from(""));
-        }
-        lines.push(Line::from(Span::styled(
-            *section,
-            Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
-        )));
-        lines.extend(
-            fixed
+        rows.extend(
+            help_commands(catalog, CommandContext::Detail, section)
                 .into_iter()
-                .map(|topic| detail_help_line(theme, topic, undo_description)),
+                .map(|command| {
+                    help_command_line(theme, command, CommandContext::Detail, undo_description)
+                }),
         );
-        lines.extend(commands.into_iter().map(|command| {
-            help_command_line(theme, command, CommandContext::Detail, undo_description)
-        }));
+        push_help_section(theme, &mut lines, section, rows);
     }
     lines
 }
 
-fn detail_help_line(theme: &Theme, topic: &HelpTopic, undo_description: &str) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(format!("{:<18}", topic.keys), theme.muted()),
+/// Built-in commands of a help section that have a key.
+fn help_commands<'a>(
+    catalog: &'a CommandCatalog,
+    context: CommandContext,
+    section: &str,
+) -> Vec<CatalogCommand<'a>> {
+    catalog
+        .commands(context)
+        .into_iter()
+        .filter(|command| {
+            !command.is_custom()
+                && command.section() == section
+                && !command.keys(context).is_empty()
+        })
+        .collect()
+}
+
+/// The key column of a help row, with a space before the description even when
+/// the keys are wider than the column.
+fn help_key_span(theme: &Theme, keys: &str, width: usize) -> Span<'static> {
+    let width = width.max(unicode_width::UnicodeWidthStr::width(keys) + 1);
+    Span::styled(format!("{keys:<width$}"), theme.muted())
+}
+
+fn detail_help_line(
+    theme: &Theme,
+    catalog: &CommandCatalog,
+    domain: RoutingDomain,
+    topic: &HelpTopic,
+    undo_description: &str,
+) -> Option<Line<'static>> {
+    let (keys, description) = catalog.full_hint(domain, topic.keys, topic.description)?;
+    Some(Line::from(vec![
+        help_key_span(theme, &keys, 18),
         Span::styled(
             if topic.keys == "u" {
                 undo_description.to_string()
             } else {
-                topic.description.to_string()
+                description
             },
             theme.dim(),
         ),
-    ])
+    ]))
 }
 
 fn detail_help_scroll_title(scroll: u16, visible_rows: u16, max_rows: usize) -> Option<String> {
@@ -646,17 +737,13 @@ fn detail_help_scroll_title(scroll: u16, visible_rows: u16, max_rows: usize) -> 
 
 fn help_column_lines(
     theme: &Theme,
+    catalog: &CommandCatalog,
     sections: &[&'static str],
     undo_description: &str,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for section in sections {
-        let commands = CommandContext::Normal
-            .commands()
-            .filter(|command| {
-                command.section == *section && !command.keys(CommandContext::Normal).is_empty()
-            })
-            .collect::<Vec<_>>();
+        let commands = help_commands(catalog, CommandContext::Normal, section);
         if commands.is_empty() {
             continue;
         }
@@ -679,17 +766,23 @@ fn help_column_lines(
     lines
 }
 
-pub(crate) fn help_scroll_cap(theme: &Theme, size: Size, undo_description: &str) -> u16 {
-    help_layout(theme, size, undo_description).cap()
+pub(crate) fn help_scroll_cap(
+    theme: &Theme,
+    catalog: &CommandCatalog,
+    size: Size,
+    undo_description: &str,
+) -> u16 {
+    help_layout(theme, catalog, size, undo_description).cap()
 }
 
 pub(crate) fn detail_help_scroll_cap(
     theme: &Theme,
+    catalog: &CommandCatalog,
     size: Size,
     focused_target: Option<&DetailTargetId>,
     undo_description: &str,
 ) -> u16 {
-    detail_help_layout(theme, size, focused_target, undo_description).cap()
+    detail_help_layout(theme, catalog, size, focused_target, undo_description).cap()
 }
 
 fn command_name_style(theme: &Theme) -> Style {
@@ -740,26 +833,29 @@ fn command_name_width<S: AsRef<str>>(names: impl IntoIterator<Item = S>) -> usiz
 
 fn help_command_line(
     theme: &Theme,
-    command: &BuiltInCommand,
+    command: CatalogCommand<'_>,
     context: CommandContext,
     undo_description: &str,
 ) -> Line<'static> {
     let keys = command
         .keys(context)
         .iter()
-        .map(|key| key.label)
+        .map(|key| key.label.as_str())
         .collect::<Vec<_>>()
         .join("/");
     let key_width = match context {
         CommandContext::Normal => 14,
         CommandContext::Detail => 18,
     };
-    let mut spans = vec![Span::styled(format!("{keys:<key_width$}"), theme.muted())];
+    let mut spans = vec![help_key_span(theme, &keys, key_width)];
     spans.push(Span::styled(
-        if command.action == Action::Undo {
+        if command
+            .built_in()
+            .is_some_and(|spec| spec.action == Action::Undo)
+        {
             undo_description.to_string()
         } else {
-            command.description.to_string()
+            command.description().to_string()
         },
         theme.dim(),
     ));
@@ -789,13 +885,9 @@ fn command_palette_line(
         description_override,
         name,
     } = options;
-    let keys = command
-        .keys(context)
-        .iter()
-        .min_by_key(|key| unicode_width::UnicodeWidthStr::width(key.label))
-        .map_or("", |key| key.label);
+    let keys = command.preferred_key(context).unwrap_or("");
     let mut spans = vec![
-        Span::styled(format!("{keys:<10}"), theme.muted()),
+        Span::styled(format!("{keys:<9} "), theme.muted()),
         Span::styled(
             format!("{:<command_name_width$}", command_label(name)),
             if command.is_custom() {
@@ -1214,13 +1306,14 @@ pub(super) fn render_prefix_hints(frame: &mut Frame, theme: &Theme, view: &ViewS
 
 pub(crate) fn prefix_hint_scroll_cap(
     theme: &Theme,
+    catalog: &CommandCatalog,
     frame_height: u16,
     domain: crate::tui::event::RoutingDomain,
     pending: &[String],
 ) -> u16 {
     let line_count = prefix_hint_lines_for_catalog_in_domain(
         theme,
-        &CommandCatalog::default(),
+        catalog,
         domain,
         pending,
         PrefixHintAvailability {
@@ -1307,7 +1400,12 @@ mod tests {
     fn help_wraps_complete_descriptions_and_reserves_scrollbar_space() {
         let undo = "undo a very long change on a task with 漢字 and literal `backticks`";
         for width in [70, 80, 100, 111, 112, 113, 120, 270] {
-            let layout = help_layout(&Theme::dark(), Size::new(width, 24), undo);
+            let layout = help_layout(
+                &Theme::dark(),
+                &CommandCatalog::default(),
+                Size::new(width, 24),
+                undo,
+            );
             let descriptions = layout
                 .columns
                 .iter()
@@ -1318,7 +1416,7 @@ mod tests {
                 .join(" ");
             for command in CommandContext::Normal
                 .commands()
-                .filter(|command| !command.keys(CommandContext::Normal).is_empty())
+                .filter(|command| !command.default_keys(CommandContext::Normal).is_empty())
             {
                 let expected = if command.action == Action::Undo {
                     undo
@@ -1332,7 +1430,12 @@ mod tests {
             }
             assert_help_layout(&layout);
             assert_eq!(
-                help_scroll_cap(&Theme::dark(), Size::new(width, 24), undo),
+                help_scroll_cap(
+                    &Theme::dark(),
+                    &CommandCatalog::default(),
+                    Size::new(width, 24),
+                    undo
+                ),
                 layout.cap()
             );
         }
@@ -1340,7 +1443,12 @@ mod tests {
 
     #[test]
     fn help_uses_one_column_when_narrow_and_balances_wrapped_sections_when_wide() {
-        let narrow = help_layout(&Theme::dark(), Size::new(80, 24), DEFAULT_UNDO_DESCRIPTION);
+        let narrow = help_layout(
+            &Theme::dark(),
+            &CommandCatalog::default(),
+            Size::new(80, 24),
+            DEFAULT_UNDO_DESCRIPTION,
+        );
         assert_eq!(narrow.columns.len(), 1);
         let headings = narrow.columns[0]
             .1
@@ -1349,7 +1457,12 @@ mod tests {
             .map(|line| line.to_string())
             .collect::<Vec<_>>();
         assert_eq!(headings, CommandContext::Normal.sections());
-        let wide = help_layout(&Theme::dark(), Size::new(270, 30), DEFAULT_UNDO_DESCRIPTION);
+        let wide = help_layout(
+            &Theme::dark(),
+            &CommandCatalog::default(),
+            Size::new(270, 30),
+            DEFAULT_UNDO_DESCRIPTION,
+        );
         assert_eq!(wide.columns.len(), 2);
         assert!(wide.columns[0].1.len().abs_diff(wide.columns[1].1.len()) <= 3);
         let columns = help_columns();
@@ -1385,8 +1498,19 @@ mod tests {
             description.split_whitespace().collect::<String>()
         );
         for width in [0, 1, 10, 20] {
-            let _ = help_layout(&Theme::dark(), Size::new(width, 5), description);
-            let _ = detail_help_layout(&Theme::dark(), Size::new(width, 5), None, description);
+            let _ = help_layout(
+                &Theme::dark(),
+                &CommandCatalog::default(),
+                Size::new(width, 5),
+                description,
+            );
+            let _ = detail_help_layout(
+                &Theme::dark(),
+                &CommandCatalog::default(),
+                Size::new(width, 5),
+                None,
+                description,
+            );
         }
     }
 
@@ -1412,8 +1536,13 @@ mod tests {
             "undo a change with a long description that must wrap across several physical rows";
         for target in &targets {
             for width in [70, 80, 100, 270] {
-                let layout =
-                    detail_help_layout(&Theme::dark(), Size::new(width, 18), target.as_ref(), undo);
+                let layout = detail_help_layout(
+                    &Theme::dark(),
+                    &CommandCatalog::default(),
+                    Size::new(width, 18),
+                    target.as_ref(),
+                    undo,
+                );
                 let actual = layout.columns[0]
                     .1
                     .iter()
@@ -1421,7 +1550,12 @@ mod tests {
                     .map(|span| span.content.as_ref())
                     .collect::<Vec<_>>()
                     .join(" ");
-                for line in detail_help_lines_for(&Theme::dark(), target.as_ref(), undo) {
+                for line in detail_help_lines_for(
+                    &Theme::dark(),
+                    &CommandCatalog::default(),
+                    target.as_ref(),
+                    undo,
+                ) {
                     if let Some(description) = line.spans.get(1) {
                         assert!(normalized(&actual).contains(&normalized(&description.content)));
                     }
@@ -1430,6 +1564,7 @@ mod tests {
                 assert_eq!(
                     detail_help_scroll_cap(
                         &Theme::dark(),
+                        &CommandCatalog::default(),
                         Size::new(width, 18),
                         target.as_ref(),
                         undo
@@ -1439,15 +1574,34 @@ mod tests {
             }
         }
         assert!(
-            help_scroll_cap(&Theme::dark(), Size::new(80, 18), &"undo ".repeat(100))
-                > help_scroll_cap(&Theme::dark(), Size::new(80, 18), DEFAULT_UNDO_DESCRIPTION)
+            help_scroll_cap(
+                &Theme::dark(),
+                &CommandCatalog::default(),
+                Size::new(80, 18),
+                &"undo ".repeat(100)
+            ) > help_scroll_cap(
+                &Theme::dark(),
+                &CommandCatalog::default(),
+                Size::new(80, 18),
+                DEFAULT_UNDO_DESCRIPTION
+            )
         );
     }
 
     #[test]
     fn help_resize_clamps_shared_viewport_and_position_title() {
-        let narrow = help_layout(&Theme::dark(), Size::new(70, 18), DEFAULT_UNDO_DESCRIPTION);
-        let wide = help_layout(&Theme::dark(), Size::new(270, 40), DEFAULT_UNDO_DESCRIPTION);
+        let narrow = help_layout(
+            &Theme::dark(),
+            &CommandCatalog::default(),
+            Size::new(70, 18),
+            DEFAULT_UNDO_DESCRIPTION,
+        );
+        let wide = help_layout(
+            &Theme::dark(),
+            &CommandCatalog::default(),
+            Size::new(270, 40),
+            DEFAULT_UNDO_DESCRIPTION,
+        );
         assert!(narrow.cap() > wide.cap());
         let cap = wide.cap();
         let mut terminal = Terminal::new(TestBackend::new(270, 40)).unwrap();
@@ -1455,7 +1609,12 @@ mod tests {
             .draw(|frame| wide.render(frame, &Theme::dark(), "Shortcuts", narrow.cap()))
             .unwrap();
         assert!(buffer_text(terminal.backend()).contains(&format!(" {}/{0} ", cap + 1)));
-        let layout = help_layout(&Theme::dark(), Size::new(270, 40), DEFAULT_UNDO_DESCRIPTION);
+        let layout = help_layout(
+            &Theme::dark(),
+            &CommandCatalog::default(),
+            Size::new(270, 40),
+            DEFAULT_UNDO_DESCRIPTION,
+        );
         for (area, lines) in layout.columns {
             let expected = lines.last().unwrap().to_string();
             let row = area.y + (lines.len() - 1 - cap as usize) as u16;
@@ -1467,21 +1626,24 @@ mod tests {
     }
 
     fn custom_command_catalog() -> CommandCatalog {
-        CommandCatalog::new(vec![CustomTuiCommandConfig {
-            name: "dispatch".to_string(),
-            aliases: vec![],
-            description: "Open the selected task in tmux".to_string(),
-            program: "/bin/true".into(),
-            cwd: None,
-            env: Default::default(),
-            timeout_seconds: None,
-            args: vec![],
-            keys: vec!["z d".to_string()],
-            detail_keys: None,
-            target: CustomTuiCommandTarget::Focused,
-            execution: CustomTuiCommandExecution::Wait,
-            on_success: CustomTuiCommandSuccess::Stay,
-        }])
+        CommandCatalog::new(
+            &Default::default(),
+            vec![CustomTuiCommandConfig {
+                name: "dispatch".to_string(),
+                aliases: vec![],
+                description: "Open the selected task in tmux".to_string(),
+                program: "/bin/true".into(),
+                cwd: None,
+                env: Default::default(),
+                timeout_seconds: None,
+                args: vec![],
+                keys: vec!["z d".to_string()],
+                detail_keys: None,
+                target: CustomTuiCommandTarget::Focused,
+                execution: CustomTuiCommandExecution::Wait,
+                on_success: CustomTuiCommandSuccess::Stay,
+            }],
+        )
     }
 
     fn buffer_text(backend: &TestBackend) -> String {
@@ -1497,7 +1659,15 @@ mod tests {
         let backend = TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
-            .draw(|frame| render_help(frame, &Theme::dark(), scroll, DEFAULT_UNDO_DESCRIPTION))
+            .draw(|frame| {
+                render_help(
+                    frame,
+                    &Theme::dark(),
+                    &CommandCatalog::default(),
+                    scroll,
+                    DEFAULT_UNDO_DESCRIPTION,
+                )
+            })
             .unwrap();
         buffer_text(terminal.backend())
     }
@@ -1525,7 +1695,15 @@ mod tests {
         let backend = TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal
-            .draw(|frame| render_help(frame, &Theme::dark(), scroll, DEFAULT_UNDO_DESCRIPTION))
+            .draw(|frame| {
+                render_help(
+                    frame,
+                    &Theme::dark(),
+                    &CommandCatalog::default(),
+                    scroll,
+                    DEFAULT_UNDO_DESCRIPTION,
+                )
+            })
             .unwrap();
         terminal.backend().buffer().clone()
     }
@@ -1538,6 +1716,7 @@ mod tests {
                 render_detail_help(
                     frame,
                     &Theme::dark(),
+                    &CommandCatalog::default(),
                     scroll,
                     None,
                     DEFAULT_UNDO_DESCRIPTION,
@@ -1555,6 +1734,7 @@ mod tests {
                 render_detail_help(
                     frame,
                     &Theme::dark(),
+                    &CommandCatalog::default(),
                     scroll,
                     None,
                     DEFAULT_UNDO_DESCRIPTION,
@@ -1646,7 +1826,7 @@ mod tests {
     ) -> String {
         let mut command = custom_command_catalog().custom(0).unwrap().clone();
         command.target = target;
-        let catalog = CommandCatalog::new(vec![command]);
+        let catalog = CommandCatalog::new(&Default::default(), vec![command]);
         let session = command_snapshot(marked, has_primary_task, context, None);
         let candidates = catalog.query(CommandQuery {
             input: "dispatch",
@@ -1970,7 +2150,15 @@ mod tests {
         let help_backend = TestBackend::new(100, 30);
         let mut help_terminal = Terminal::new(help_backend).unwrap();
         help_terminal
-            .draw(|frame| render_help(frame, &Theme::dark(), 0, description))
+            .draw(|frame| {
+                render_help(
+                    frame,
+                    &Theme::dark(),
+                    &CommandCatalog::default(),
+                    0,
+                    description,
+                )
+            })
             .unwrap();
         let help = buffer_text(help_terminal.backend());
 
@@ -2167,16 +2355,87 @@ mod tests {
         }
     }
 
+    fn focused_attachment_help(entries: &[(&str, &str)]) -> Vec<String> {
+        let mut keys = crate::config::KeysConfig::default();
+        for (key, command) in entries {
+            keys.entries.push(crate::config::KeyEntry {
+                key: key.to_string(),
+                command: command.to_string(),
+            });
+        }
+        let target = DetailTargetId::Attachment {
+            attachment_id: "a".to_string(),
+        };
+        detail_help_lines_for(
+            &Theme::dark(),
+            &CommandCatalog::new(&keys, Vec::new()),
+            Some(&target),
+            DEFAULT_UNDO_DESCRIPTION,
+        )
+        .iter()
+        .map(|line| line.to_string())
+        .collect()
+    }
+
+    #[test]
+    fn detail_help_shows_every_key_and_no_empty_section() {
+        let help = focused_attachment_help(&[
+            ("x", "attachment-save"),
+            ("X", "attachment-save"),
+            ("z", "attachment-open"),
+        ]);
+        let row = |text: &str| help.iter().find(|line| line.contains(text)).unwrap();
+        assert!(row("save focused").contains("s/x/X"), "{help:?}");
+        assert!(row("open focused").contains("Enter / o / z"), "{help:?}");
+
+        let help = focused_attachment_help(&[
+            ("o", "none"),
+            ("Enter", "none"),
+            ("s", "none"),
+            ("D", "none"),
+            ("Tab", "none"),
+            ("Shift+Tab", "none"),
+        ]);
+        assert!(!help.iter().any(|line| line == "Attachment"), "{help:?}");
+    }
+
+    #[test]
+    fn default_keys_leave_every_help_topic_as_written() {
+        let catalog = CommandCatalog::default();
+        for (domain, topics) in [
+            (RoutingDomain::DetailParent, DETAIL_HELP_TOPICS),
+            (RoutingDomain::DetailRelated, CHILD_DETAIL_HELP_TOPICS),
+            (
+                RoutingDomain::DetailAttachment,
+                ATTACHMENT_DETAIL_HELP_TOPICS,
+            ),
+            (RoutingDomain::DetailPassive, NOTE_DETAIL_HELP_TOPICS),
+            (RoutingDomain::DetailPassive, DISCLOSURE_DETAIL_HELP_TOPICS),
+        ] {
+            for topic in topics {
+                assert_eq!(
+                    catalog.hint(domain, topic.keys, topic.description),
+                    Some((topic.keys.to_string(), topic.description.to_string()))
+                );
+            }
+        }
+    }
+
     #[test]
     fn shortcut_help_only_lists_commands_with_hotkeys_for_its_context() {
         for context in [CommandContext::Normal, CommandContext::Detail] {
             let lines = match context {
-                CommandContext::Normal => {
-                    help_column_lines(&Theme::dark(), context.sections(), DEFAULT_UNDO_DESCRIPTION)
-                }
-                CommandContext::Detail => {
-                    detail_help_lines(&Theme::dark(), DEFAULT_UNDO_DESCRIPTION)
-                }
+                CommandContext::Normal => help_column_lines(
+                    &Theme::dark(),
+                    &CommandCatalog::default(),
+                    context.sections(),
+                    DEFAULT_UNDO_DESCRIPTION,
+                ),
+                CommandContext::Detail => detail_help_lines(
+                    &Theme::dark(),
+                    &CommandCatalog::default(),
+                    DEFAULT_UNDO_DESCRIPTION,
+                ),
             };
             for command in context.commands() {
                 let expected = if command.action == Action::Undo {
@@ -2191,7 +2450,7 @@ mod tests {
                 });
                 assert_eq!(
                     listed,
-                    !command.keys(context).is_empty(),
+                    !command.default_keys(context).is_empty(),
                     "{} in {context:?}",
                     command.name
                 );
@@ -2230,12 +2489,16 @@ mod tests {
             section: DetailSection::EpicChildren,
             task_id: crate::test_support::task_id("focused-child-help"),
         };
-        let rendered =
-            detail_help_lines_for(&Theme::dark(), Some(&target), DEFAULT_UNDO_DESCRIPTION)
-                .iter()
-                .map(|line| line.to_string())
-                .collect::<Vec<_>>()
-                .join("\n");
+        let rendered = detail_help_lines_for(
+            &Theme::dark(),
+            &CommandCatalog::default(),
+            Some(&target),
+            DEFAULT_UNDO_DESCRIPTION,
+        )
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
 
         assert!(rendered.contains("open focused child"));
         assert!(rendered.contains("choose status / mark done / cancel"));
@@ -2252,35 +2515,47 @@ mod tests {
         let note = DetailTargetId::Note {
             note_id: "note-help".to_string(),
         };
-        let note_text =
-            detail_help_lines_for(&Theme::dark(), Some(&note), DEFAULT_UNDO_DESCRIPTION)
-                .iter()
-                .map(|line| line.to_string())
-                .collect::<Vec<_>>()
-                .join("\n");
+        let note_text = detail_help_lines_for(
+            &Theme::dark(),
+            &CommandCatalog::default(),
+            Some(&note),
+            DEFAULT_UNDO_DESCRIPTION,
+        )
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
         assert!(note_text.contains("edit focused note"));
         assert!(!note_text.contains("set selected task status"));
 
         let disclosure = DetailTargetId::Expand {
             section: DetailSection::DependsOn,
         };
-        let disclosure_text =
-            detail_help_lines_for(&Theme::dark(), Some(&disclosure), DEFAULT_UNDO_DESCRIPTION)
-                .iter()
-                .map(|line| line.to_string())
-                .collect::<Vec<_>>()
-                .join("\n");
+        let disclosure_text = detail_help_lines_for(
+            &Theme::dark(),
+            &CommandCatalog::default(),
+            Some(&disclosure),
+            DEFAULT_UNDO_DESCRIPTION,
+        )
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
         assert!(disclosure_text.contains("expand relationship rows"));
         assert!(!disclosure_text.contains("set selected task status"));
     }
 
     #[test]
     fn detail_help_includes_fixed_overlay_rows_and_catalog_commands() {
-        let rendered = detail_help_lines(&Theme::dark(), DEFAULT_UNDO_DESCRIPTION)
-            .iter()
-            .map(|line| line.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let rendered = detail_help_lines(
+            &Theme::dark(),
+            &CommandCatalog::default(),
+            DEFAULT_UNDO_DESCRIPTION,
+        )
+        .iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
 
         assert!(rendered.contains("back one level"));
         assert!(rendered.contains("open focused relationship or attachment"));
@@ -2295,10 +2570,10 @@ mod tests {
 
         for command in CommandContext::Detail
             .commands()
-            .filter(|command| !command.keys(CommandContext::Detail).is_empty())
+            .filter(|command| !command.default_keys(CommandContext::Detail).is_empty())
         {
             let keys = command
-                .keys(CommandContext::Detail)
+                .default_keys(CommandContext::Detail)
                 .iter()
                 .map(|key| key.label)
                 .collect::<Vec<_>>()
@@ -2316,11 +2591,15 @@ mod tests {
 
     #[test]
     fn detail_help_aligns_description_columns() {
-        let key_widths = detail_help_lines(&Theme::dark(), DEFAULT_UNDO_DESCRIPTION)
-            .iter()
-            .filter(|line| line.spans.len() > 1)
-            .map(|line| line.spans[0].content.chars().count())
-            .collect::<Vec<_>>();
+        let key_widths = detail_help_lines(
+            &Theme::dark(),
+            &CommandCatalog::default(),
+            DEFAULT_UNDO_DESCRIPTION,
+        )
+        .iter()
+        .filter(|line| line.spans.len() > 1)
+        .map(|line| line.spans[0].content.chars().count())
+        .collect::<Vec<_>>();
 
         assert!(!key_widths.is_empty());
         assert!(key_widths.iter().all(|width| *width == key_widths[0]));
@@ -2331,6 +2610,7 @@ mod tests {
         assert!(
             detail_help_scroll_cap(
                 &Theme::dark(),
+                &CommandCatalog::default(),
                 (100, 10).into(),
                 None,
                 DEFAULT_UNDO_DESCRIPTION
@@ -2561,7 +2841,7 @@ mod tests {
         let mut prefixes: Vec<Vec<String>> = Vec::new();
 
         for command in context.commands() {
-            for key in command.keys(context) {
+            for key in command.default_keys(context) {
                 for len in 1..key.codes.len() {
                     let prefix = key.codes[..len]
                         .iter()
@@ -2582,7 +2862,7 @@ mod tests {
                 .join("\n");
 
             for command in context.commands() {
-                for key in command.keys(context) {
+                for key in command.default_keys(context) {
                     let labels = key
                         .codes
                         .iter()

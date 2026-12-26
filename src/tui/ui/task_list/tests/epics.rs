@@ -65,6 +65,7 @@ fn reordered_epics_keep_summary_and_inline_editing_in_semantic_cells() {
                     render_task_list(
                         frame,
                         THEME,
+                        &crate::tui::event::CommandCatalog::default(),
                         &list.source(),
                         &mut state,
                         Focus::Tasks,

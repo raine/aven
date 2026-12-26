@@ -346,6 +346,10 @@ The in-app command catalog is the authoritative shortcut reference:
 | `c` | Conflict resolution |
 | `C` | Configuration |
 
+These are the default keys. To change them, set
+[`tui.keys`](/configuration/#tui-keys) in `config.yaml`, using the command names
+shown by `:`.
+
 ## Custom metadata
 
 Task detail shows custom metadata in its own section. Press `e m` to edit a

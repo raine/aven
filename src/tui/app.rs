@@ -409,6 +409,7 @@ impl App {
 
     pub(crate) fn set_config(&mut self, config: AppConfig) {
         self.command_catalog = std::sync::Arc::new(crate::tui::event::CommandCatalog::new(
+            &config.tui.keys,
             config.tui.commands.clone(),
         ));
         self.custom_command_planning.blob_dir =
@@ -1024,14 +1025,53 @@ impl App {
                 .available_undo()
                 .is_some_and(|undo| undo.entry_id == entry_id)
         {
-            const RETURN_ACTION: &str = " · g . return";
-            if let Some(index) = message.find(RETURN_ACTION) {
-                message.insert_str(index, " · u undo");
+            let undo = self.toast_hint("u", "undo");
+            let return_hint = self.toast_hint("g .", "return");
+            let index = if return_hint.is_empty() {
+                message.len()
             } else {
-                message.push_str(" · u undo");
-            }
+                message.find(&return_hint).unwrap_or(message.len())
+            };
+            message.insert_str(index, &undo);
         }
         self.set_success(message);
+    }
+
+    /// A ` · key label` suffix for a message, empty when the key is unbound.
+    pub(super) fn toast_hint(&self, key: &str, label: &str) -> String {
+        let domain = if self.detail.is_active() {
+            crate::tui::event::RoutingDomain::DetailParent
+        } else {
+            crate::tui::event::RoutingDomain::Normal
+        };
+        self.command_catalog
+            .hint(domain, key, label)
+            .map_or_else(String::new, |(key, label)| format!(" · {key} {label}"))
+    }
+
+    /// Reports the `tui.keys` entries that were ignored, all in one message.
+    pub(crate) fn report_key_problems(&mut self) {
+        let problems = self.command_catalog.key_problems().to_vec();
+        if problems.is_empty() {
+            return;
+        }
+        if self.overlay.is_some() {
+            self.set_warning(format!("ignored in tui.keys: {}", problems.join("; ")));
+            return;
+        }
+        // The panel sizes itself by line count, so wrap before handing it over.
+        let width = usize::from(crate::tui::overlay::TEXT_PANEL_WIDTH.saturating_sub(6));
+        let lines = problems
+            .iter()
+            .flat_map(|problem| {
+                crate::tui::text::title_line_ranges(problem, width)
+                    .into_iter()
+                    .map(|range| problem[range].trim_end().to_string())
+            })
+            .collect();
+        self.overlay = Some(crate::tui::overlay::OverlayState::TextPanel(
+            crate::tui::overlay::TextPanelState::new("Ignored entries in tui.keys", lines),
+        ));
     }
 
     fn set_toast(&mut self, message: impl Into<String>, severity: ToastSeverity) {

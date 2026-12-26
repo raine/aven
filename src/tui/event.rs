@@ -2,6 +2,7 @@ mod action;
 mod catalog;
 mod command_catalog;
 mod command_query;
+mod key_remap;
 mod lookup;
 mod session;
 
@@ -22,11 +23,9 @@ pub(crate) use self::command_catalog::{
 pub(crate) use self::command_query::{
     CommandAvailability, CommandCandidate, CommandDisabled, CommandQuery, command_availability,
 };
-#[allow(unused_imports)]
-pub(crate) use self::lookup::{
-    ShortcutLookup, key_label, preferred_shortcut_label, prefix_hint_commands,
-    resolve_shortcut_for, resolve_shortcut_in_for, shortcut_label,
-};
+#[cfg(test)]
+pub(crate) use self::lookup::{ShortcutLookup, resolve_shortcut_for, resolve_shortcut_in_for};
+pub(crate) use self::lookup::{key_label, shortcut_label};
 pub(crate) use self::session::{
     CommandSessionSnapshot, CommandSituation, CommandSurfaceSnapshot, CommandWorkspaceSnapshot,
     DetailCommandFocus, ResolvedCommand, ResolvedCommandTarget, SidebarCommandTarget,
@@ -247,7 +246,7 @@ mod tests {
         assert_eq!(command.action, Action::AddDevice);
         assert_eq!(command.target_policy(), CommandTargetPolicy::None);
         assert_eq!(command.scope_policy(), CommandScopePolicy::ListOnly);
-        assert!(command.keys(CommandContext::Normal).is_empty());
+        assert!(command.default_keys(CommandContext::Normal).is_empty());
         assert!(command.is_available(CommandContext::Normal));
         assert!(!command.is_available(CommandContext::Detail));
     }
@@ -267,7 +266,7 @@ mod tests {
                 .iter()
                 .find(|command| command.name == name)
                 .unwrap();
-            assert!(command.keys(CommandContext::Normal).is_empty());
+            assert!(command.default_keys(CommandContext::Normal).is_empty());
         }
     }
 
@@ -293,7 +292,7 @@ mod tests {
     #[test]
     fn current_single_key_shortcuts_match_catalog() {
         for command in COMMANDS {
-            for key in command.keys(CommandContext::Normal) {
+            for key in command.default_keys(CommandContext::Normal) {
                 if key.codes.len() != 1 {
                     continue;
                 }
@@ -343,7 +342,7 @@ mod tests {
     fn custom_command_namespace_remains_free_of_built_in_bindings() {
         for context in [CommandContext::Normal, CommandContext::Detail] {
             for command in context.commands() {
-                for key in command.keys(context) {
+                for key in command.default_keys(context) {
                     assert_ne!(
                         key.codes.first(),
                         Some(&KeyCode::Char('z')),
@@ -367,7 +366,7 @@ mod tests {
                 {
                     continue;
                 }
-                for key in command.keys(context) {
+                for key in command.default_keys(context) {
                     assert_eq!(
                         resolve_shortcut_for(context, key.codes),
                         ShortcutLookup::Found(command.action),

@@ -1,5 +1,5 @@
 use anyhow::Result;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Size;
 
 use crate::tui::app::{App, Focus};
@@ -74,6 +74,7 @@ impl App {
                             }
                         ))
                 ),
+                reassigned: self.key_is_reassigned(key),
                 list_navigation: self.overlay.is_none() && self.detail.is_inactive(),
                 reminder_hint_visible: visible_banner.is_some(),
                 reminder_hint_can_ask: matches!(
@@ -129,6 +130,27 @@ impl App {
             KeyInput::Normal(code) => self.handle_normal_key(code).await,
             KeyInput::Ignore => Ok(()),
         }
+    }
+
+    /// Whether the configuration decides what this key press does, after any
+    /// pending prefix, so keys handled outside the catalog must give way.
+    pub(super) fn key_is_reassigned(&self, key: KeyEvent) -> bool {
+        if !key.modifiers.is_empty() && key.modifiers != KeyModifiers::SHIFT {
+            return false;
+        }
+        let section = self
+            .detail
+            .state()
+            .and_then(|detail| detail.focused_target())
+            .and_then(|target| match target {
+                crate::tui::app::DetailTargetId::Task { section, .. } => Some(*section),
+                _ => None,
+            });
+        self.command_catalog.reassigns(
+            self.current_routing_domain(),
+            section,
+            &self.pending_shortcut.with_code(key.code),
+        )
     }
 
     pub(crate) async fn handle_normal_key(&mut self, code: KeyCode) -> Result<()> {

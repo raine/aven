@@ -126,6 +126,7 @@ pub(super) fn render_task_list_buffer_with_selection(
             render_task_list(
                 frame,
                 THEME,
+                &crate::tui::event::CommandCatalog::default(),
                 source,
                 &mut table_state,
                 Focus::Tasks,

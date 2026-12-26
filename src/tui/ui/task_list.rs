@@ -43,9 +43,11 @@ pub(super) fn task_list_page_rows(area: Rect, has_tasks: bool) -> usize {
     usize::from(table_area.height.saturating_sub(1).max(1))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_tasks(
     frame: &mut Frame,
     theme: &Theme,
+    catalog: &crate::tui::event::CommandCatalog,
     store: &TuiStore,
     list: &mut ListSurface,
     focus: Focus,
@@ -67,6 +69,7 @@ pub(super) fn render_tasks(
     render_task_list(
         frame,
         theme,
+        catalog,
         &TaskListSource::from_store(store),
         list.table_state_mut(),
         focus,

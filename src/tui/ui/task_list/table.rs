@@ -54,6 +54,7 @@ pub(super) struct TaskListTaskRow {
 pub(super) fn render_task_list(
     frame: &mut Frame,
     theme: &Theme,
+    catalog: &crate::tui::event::CommandCatalog,
     source: &TaskListSource<'_>,
     table_state: &mut TableState,
     focus: Focus,
@@ -96,6 +97,7 @@ pub(super) fn render_task_list(
         super::super::empty_state::render_empty_state(
             frame,
             theme,
+            catalog,
             body,
             crate::tui::ui::empty_state::task_empty_state_for(&source.empty_state),
         );

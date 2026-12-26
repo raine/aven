@@ -4,7 +4,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use crate::tui::event::{Action, CommandContext};
+use crate::tui::event::{Action, CommandCatalog, RoutingDomain};
 
 use crate::tui::theme::Theme;
 use crate::tui::widgets::{priority_icon, priority_icon_style};
@@ -33,6 +33,7 @@ pub(super) enum FooterMode {
 
 pub(super) fn footer_bar(
     theme: &Theme,
+    catalog: &CommandCatalog,
     mode: FooterMode,
     width: u16,
     marked_task_count: usize,
@@ -43,7 +44,7 @@ pub(super) fn footer_bar(
         mode
     };
     let spans = if mode == FooterMode::Bulk {
-        visible_bulk_footer_segments(theme, width, marked_task_count)
+        visible_bulk_footer_segments(theme, catalog, width, marked_task_count)
             .into_iter()
             .flat_map(|segment| segment.spans)
             .collect()
@@ -54,9 +55,23 @@ pub(super) fn footer_bar(
             Vec::new()
         };
         let indicator_width = spans_width(&spans);
-        for (keys, label) in footer_hints(mode, width.saturating_sub(indicator_width)) {
-            spans.extend(key(theme, keys));
-            spans.extend(cmd(theme, mode, label));
+        let hints = footer_hints(mode, width.saturating_sub(indicator_width));
+        match footer_domain(mode) {
+            Some(domain) => {
+                for (keys, label) in hints
+                    .iter()
+                    .filter_map(|(keys, label)| catalog.hint(domain, keys, label))
+                {
+                    spans.extend(key(theme, &keys));
+                    spans.extend(cmd(theme, mode, &label));
+                }
+            }
+            None => {
+                for (keys, label) in hints {
+                    spans.extend(key(theme, keys));
+                    spans.extend(cmd(theme, mode, label));
+                }
+            }
         }
         spans
     };
@@ -74,7 +89,11 @@ struct BulkFooterSegment {
     action: Option<Action>,
 }
 
-fn bulk_footer_segments(theme: &Theme, count: usize) -> Vec<BulkFooterSegment> {
+fn bulk_footer_segments(
+    theme: &Theme,
+    catalog: &CommandCatalog,
+    count: usize,
+) -> Vec<BulkFooterSegment> {
     vec![
         BulkFooterSegment {
             spans: vec![Span::styled(
@@ -85,23 +104,22 @@ fn bulk_footer_segments(theme: &Theme, count: usize) -> Vec<BulkFooterSegment> {
             )],
             action: None,
         },
-        bulk_action_segment(theme, "actions", Action::BeginCommand),
-        bulk_action_segment(theme, "clear", Action::ClearMarks),
-        bulk_action_segment(theme, "undo", Action::Undo),
+        bulk_action_segment(theme, catalog, ":", "actions", Action::BeginCommand),
+        bulk_action_segment(theme, catalog, "Esc/t C", "clear", Action::ClearMarks),
+        bulk_action_segment(theme, catalog, "u", "undo", Action::Undo),
     ]
 }
 
-fn bulk_action_segment(theme: &Theme, label: &str, action: Action) -> BulkFooterSegment {
-    let keys = if action == Action::ClearMarks {
-        "Esc/t C"
-    } else {
-        CommandContext::Normal
-            .commands()
-            .find(|command| command.action == action)
-            .and_then(|command| command.keys(CommandContext::Normal).first())
-            .map_or("", |keys| keys.label)
-    };
-    let mut spans = key(theme, keys);
+fn bulk_action_segment(
+    theme: &Theme,
+    catalog: &CommandCatalog,
+    keys: &str,
+    label: &str,
+    action: Action,
+) -> BulkFooterSegment {
+    let mut spans = catalog
+        .hint(RoutingDomain::Normal, keys, label)
+        .map_or_else(Vec::new, |(keys, _)| key(theme, &keys));
     spans.push(Span::styled(format!(" {label}  "), theme.dim()));
     BulkFooterSegment {
         spans,
@@ -109,10 +127,15 @@ fn bulk_action_segment(theme: &Theme, label: &str, action: Action) -> BulkFooter
     }
 }
 
-fn visible_bulk_footer_segments(theme: &Theme, width: u16, count: usize) -> Vec<BulkFooterSegment> {
+fn visible_bulk_footer_segments(
+    theme: &Theme,
+    catalog: &CommandCatalog,
+    width: u16,
+    count: usize,
+) -> Vec<BulkFooterSegment> {
     let mut used = 0_u16;
     let mut visible = Vec::new();
-    for segment in bulk_footer_segments(theme, count) {
+    for segment in bulk_footer_segments(theme, catalog, count) {
         let segment_width = spans_width(&segment.spans);
         if !visible.is_empty() && used.saturating_add(segment_width) > width {
             break;
@@ -132,6 +155,7 @@ fn spans_width(spans: &[Span<'_>]) -> u16 {
 
 pub(crate) fn bulk_footer_action_at(
     theme: &Theme,
+    catalog: &CommandCatalog,
     area: Rect,
     marked_task_count: usize,
     column: u16,
@@ -145,7 +169,7 @@ pub(crate) fn bulk_footer_action_at(
         return None;
     }
     let mut start = area.x;
-    for segment in visible_bulk_footer_segments(theme, area.width, marked_task_count) {
+    for segment in visible_bulk_footer_segments(theme, catalog, area.width, marked_task_count) {
         let end = start.saturating_add(spans_width(&segment.spans));
         if start <= column && column < end {
             return segment.action;
@@ -167,6 +191,28 @@ fn marked_task_indicator(theme: &Theme, count: usize) -> Vec<Span<'static>> {
     )]
 }
 
+/// Where the hinted keys are typed, or `None` when the mode's keys are fixed.
+fn footer_domain(mode: FooterMode) -> Option<RoutingDomain> {
+    match mode {
+        FooterMode::Bulk | FooterMode::List | FooterMode::Columns => Some(RoutingDomain::Normal),
+        FooterMode::Detail
+        | FooterMode::DetailDeleted
+        | FooterMode::DetailNested
+        | FooterMode::DetailNestedDeleted
+        | FooterMode::RecurrenceDetailActive
+        | FooterMode::RecurrenceDetailPaused
+        | FooterMode::RecurrenceDetailStopped => Some(RoutingDomain::DetailParent),
+        FooterMode::DetailLinks | FooterMode::DetailEpicChild => Some(RoutingDomain::DetailRelated),
+        FooterMode::DetailNote => Some(RoutingDomain::DetailPassive),
+        FooterMode::DetailAttachment => Some(RoutingDomain::DetailAttachment),
+        FooterMode::AttachmentPreview
+        | FooterMode::DetailSelection
+        | FooterMode::StatusChoice
+        | FooterMode::PriorityChoice => None,
+    }
+}
+
+/// Hints written with the default keys. `footer_bar` shows the keys in effect.
 fn footer_hints(mode: FooterMode, width: u16) -> &'static [(&'static str, &'static str)] {
     match mode {
         FooterMode::Bulk => &[],
@@ -580,7 +626,13 @@ mod tests {
                 terminal
                     .draw(|frame| {
                         frame.render_widget(
-                            footer_bar(&Theme::dark(), mode, 100, count),
+                            footer_bar(
+                                &Theme::dark(),
+                                &CommandCatalog::default(),
+                                mode,
+                                100,
+                                count,
+                            ),
                             frame.area(),
                         );
                     })
@@ -634,7 +686,13 @@ mod tests {
         terminal
             .draw(|frame| {
                 frame.render_widget(
-                    footer_bar(&Theme::dark(), FooterMode::List, 100, 3),
+                    footer_bar(
+                        &Theme::dark(),
+                        &CommandCatalog::default(),
+                        FooterMode::List,
+                        100,
+                        3,
+                    ),
                     frame.area(),
                 )
             })
@@ -657,7 +715,13 @@ mod tests {
             terminal
                 .draw(|frame| {
                     frame.render_widget(
-                        footer_bar(&Theme::dark(), FooterMode::List, width, 3),
+                        footer_bar(
+                            &Theme::dark(),
+                            &CommandCatalog::default(),
+                            FooterMode::List,
+                            width,
+                            3,
+                        ),
                         area,
                     );
                 })
@@ -676,7 +740,14 @@ mod tests {
                     let start = area.x + row[..byte].chars().count() as u16;
                     for column in start..start + label.len() as u16 {
                         assert_eq!(
-                            bulk_footer_action_at(&Theme::dark(), area, 3, column, area.y + 1),
+                            bulk_footer_action_at(
+                                &Theme::dark(),
+                                &CommandCatalog::default(),
+                                area,
+                                3,
+                                column,
+                                area.y + 1
+                            ),
                             Some(action)
                         );
                     }
@@ -690,16 +761,28 @@ mod tests {
                 );
             }
             for column in area.x..area.right() {
-                if let Some(action) =
-                    bulk_footer_action_at(&Theme::dark(), area, 3, column, area.y + 1)
-                {
+                if let Some(action) = bulk_footer_action_at(
+                    &Theme::dark(),
+                    &CommandCatalog::default(),
+                    area,
+                    3,
+                    column,
+                    area.y + 1,
+                ) {
                     assert!(
                         visible_actions.contains(&action),
                         "hidden action at {width}/{column}"
                     );
                 }
                 assert_eq!(
-                    bulk_footer_action_at(&Theme::dark(), area, 0, column, area.y + 1),
+                    bulk_footer_action_at(
+                        &Theme::dark(),
+                        &CommandCatalog::default(),
+                        area,
+                        0,
+                        column,
+                        area.y + 1
+                    ),
                     None
                 );
             }
@@ -711,9 +794,48 @@ mod tests {
                 (area.x + 2, area.y + 1),
             ] {
                 assert_eq!(
-                    bulk_footer_action_at(&Theme::dark(), area, 3, column, row),
+                    bulk_footer_action_at(
+                        &Theme::dark(),
+                        &CommandCatalog::default(),
+                        area,
+                        3,
+                        column,
+                        row
+                    ),
                     None
                 );
+            }
+        }
+    }
+
+    const TRANSLATED_MODES: [FooterMode; 13] = [
+        FooterMode::List,
+        FooterMode::Columns,
+        FooterMode::Detail,
+        FooterMode::DetailDeleted,
+        FooterMode::DetailNested,
+        FooterMode::DetailNestedDeleted,
+        FooterMode::RecurrenceDetailActive,
+        FooterMode::RecurrenceDetailPaused,
+        FooterMode::RecurrenceDetailStopped,
+        FooterMode::DetailLinks,
+        FooterMode::DetailNote,
+        FooterMode::DetailAttachment,
+        FooterMode::DetailEpicChild,
+    ];
+
+    #[test]
+    fn default_keys_leave_every_hint_as_written() {
+        let catalog = CommandCatalog::default();
+        for mode in TRANSLATED_MODES {
+            let domain = footer_domain(mode).unwrap();
+            for width in [60, 80, 100, 128, 160] {
+                for (keys, label) in footer_hints(mode, width) {
+                    assert_eq!(
+                        catalog.hint(domain, keys, label),
+                        Some((keys.to_string(), label.to_string()))
+                    );
+                }
             }
         }
     }
@@ -764,7 +886,7 @@ mod tests {
             .commands()
             .flat_map(|command| {
                 command
-                    .keys(crate::tui::event::CommandContext::Detail)
+                    .default_keys(crate::tui::event::CommandContext::Detail)
                     .iter()
             })
             .any(|key| key.label == label)
@@ -819,7 +941,13 @@ mod tests {
         terminal
             .draw(|frame| {
                 frame.render_widget(
-                    footer_bar(&Theme::dark(), FooterMode::Detail, 128, 0),
+                    footer_bar(
+                        &Theme::dark(),
+                        &CommandCatalog::default(),
+                        FooterMode::Detail,
+                        128,
+                        0,
+                    ),
                     frame.area(),
                 );
             })

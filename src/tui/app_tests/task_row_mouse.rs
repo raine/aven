@@ -31,6 +31,7 @@ fn bulk_footer_click(
         .find(|column| {
             crate::tui::ui::bulk_footer_action_at(
                 &crate::tui::theme::Theme::dark(),
+                &crate::tui::event::CommandCatalog::default(),
                 area,
                 count,
                 *column,

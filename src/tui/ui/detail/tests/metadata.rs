@@ -11,6 +11,7 @@ fn custom_metadata_heading_uses_note_heading_and_keycap_styles() {
     let children = detail_epic_children(&item, None);
     let body = build_detail_body_document(
         &Theme::dark(),
+        &crate::tui::event::CommandCatalog::default(),
         &item,
         &children,
         80,

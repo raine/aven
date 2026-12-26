@@ -60,6 +60,9 @@ async fn test_app() -> App {
 #[path = "app_tests/custom_commands.rs"]
 mod custom_commands;
 
+#[path = "app_tests/key_remapping.rs"]
+mod key_remapping;
+
 #[path = "app_tests/configuration.rs"]
 mod configuration;
 

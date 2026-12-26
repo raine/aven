@@ -60,6 +60,7 @@ pub(crate) fn recent_action_at_position(
 pub(super) fn render_recent_actions(
     frame: &mut Frame,
     theme: &Theme,
+    catalog: &crate::tui::event::CommandCatalog,
     store: &TuiStore,
     list: &mut ListSurface,
     focus: Focus,
@@ -78,6 +79,7 @@ pub(super) fn render_recent_actions(
     render_action_list(
         frame,
         theme,
+        catalog,
         store,
         list.table_state_mut(),
         focus,
@@ -99,6 +101,7 @@ fn recent_action_areas(area: Rect) -> [Rect; 2] {
 fn render_action_list(
     frame: &mut Frame,
     theme: &Theme,
+    catalog: &crate::tui::event::CommandCatalog,
     store: &TuiStore,
     table_state: &mut TableState,
     focus: Focus,
@@ -118,6 +121,7 @@ fn render_action_list(
         super::empty_state::render_empty_state(
             frame,
             theme,
+            catalog,
             body,
             super::empty_state::recent_actions_empty_state(store),
         );

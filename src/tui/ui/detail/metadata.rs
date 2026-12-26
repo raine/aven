@@ -7,6 +7,7 @@ use ratatui::widgets::{Block, Borders, Padding, Paragraph};
 use super::super::task_display::labels_display;
 use super::super::timestamps::local_timestamp_display;
 use crate::query::TaskListItem;
+use crate::tui::event::RoutingDomain;
 use crate::tui::text::truncate_width;
 use crate::tui::theme::Theme;
 use crate::tui::widgets::{priority_short_spans, status_chip};
@@ -37,6 +38,7 @@ struct DetailMetadataRows {
 pub(super) fn render_detail_metadata(
     frame: &mut Frame,
     theme: &Theme,
+    catalog: &crate::tui::event::CommandCatalog,
     item: &TaskListItem,
     epic_children: &[DetailEpicChild],
     area: Rect,
@@ -51,6 +53,7 @@ pub(super) fn render_detail_metadata(
     frame.render_widget(
         Paragraph::new(Text::from(detail_metadata_lines_with_children(
             theme,
+            catalog,
             item,
             epic_children,
             inner.width as usize,
@@ -62,6 +65,7 @@ pub(super) fn render_detail_metadata(
 
 pub(super) fn detail_metadata_lines_with_children(
     theme: &Theme,
+    catalog: &crate::tui::event::CommandCatalog,
     item: &TaskListItem,
     epic_children: &[DetailEpicChild],
     width: usize,
@@ -185,8 +189,13 @@ pub(super) fn detail_metadata_lines_with_children(
                 "projection {}",
                 recurrence.projection_state.as_str()
             )),
-            Line::from(Span::styled("history t r h", theme.muted())),
         ]);
+        if let Some(key) = catalog.key_hint(RoutingDomain::DetailParent, "t r h") {
+            lines.push(Line::from(Span::styled(
+                format!("history {key}"),
+                theme.muted(),
+            )));
+        }
     }
     if let Some(group) = item.recurrence_group.as_ref() {
         lines.extend([
@@ -200,9 +209,18 @@ pub(super) fn detail_metadata_lines_with_children(
     lines.extend(detail_epic_metadata_lines(theme, item, epic_children));
     if item.has_conflict {
         lines.extend([Line::from(""), metadata_label(theme, "CONFLICTS")]);
+        let resolve = catalog.hint_text(
+            RoutingDomain::DetailParent,
+            &[("c a", "current"), ("c r", "incoming"), ("c m", "manual")],
+        );
         if item.conflicts.is_empty() {
+            let details = catalog.hint_text(RoutingDomain::DetailParent, &[("c s", "details")]);
             lines.push(Line::from(Span::styled(
-                "open · c s details · c a current · c r incoming · c m manual",
+                ["open", &details, &resolve]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · "),
                 Style::new().fg(theme.warning).add_modifier(Modifier::BOLD),
             )));
         } else {
@@ -225,10 +243,9 @@ pub(super) fn detail_metadata_lines_with_children(
                         &conflict.remote_value
                     )
                 )));
-                lines.push(Line::from(Span::styled(
-                    "c a current · c r incoming · c m manual",
-                    theme.muted(),
-                )));
+                if !resolve.is_empty() {
+                    lines.push(Line::from(Span::styled(resolve.clone(), theme.muted())));
+                }
             }
         }
     }

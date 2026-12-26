@@ -269,17 +269,10 @@ async fn sidebar_detail_command_is_available_without_a_selected_task() {
     app.list.focus_sidebar();
     app.list.select_sidebar(Some(view_index));
     let snapshot = app.capture_command_session(None);
-    let command = crate::tui::event::COMMANDS
-        .iter()
-        .find(|command| command.action == Action::ToggleDetail)
-        .unwrap();
+    let command = app.command_catalog.built_in(Action::ToggleDetail).unwrap();
 
     assert_eq!(
-        crate::tui::event::command_availability(
-            crate::tui::event::CatalogCommand::BuiltIn(command),
-            &snapshot,
-            &[],
-        ),
+        crate::tui::event::command_availability(command, &snapshot, &[],),
         crate::tui::event::CommandAvailability::Ready
     );
 }

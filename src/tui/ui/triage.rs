@@ -8,7 +8,7 @@ use super::footer::{FooterMode, footer_bar, key_hint_segments, key_hint_spans};
 use super::timestamps::local_timestamp_display;
 use super::truncate::truncate_line_width;
 use crate::choices::TaskStatus;
-use crate::tui::event::{Action, CommandContext, preferred_shortcut_label};
+use crate::tui::event::{Action, CommandCatalog, CommandContext, RoutingDomain};
 use crate::tui::markdown::render_markdown;
 use crate::tui::store::TuiStore;
 use crate::tui::theme::Theme;
@@ -24,6 +24,7 @@ const RELATED_LIMIT: usize = 3;
 pub(super) fn render_triage(
     frame: &mut Frame,
     theme: &Theme,
+    catalog: &CommandCatalog,
     store: &TuiStore,
     session: &TriageSession,
     choice: Option<FooterMode>,
@@ -48,7 +49,10 @@ pub(super) fn render_triage(
         Some(entry) => (
             card_header_lines(theme, entry, text_width),
             card_body_lines(theme, session, entry, text_width),
-            wrap_segments(decision_segments(theme, entry, custom_commands), text_width),
+            wrap_segments(
+                decision_segments(theme, catalog, entry, custom_commands),
+                text_width,
+            ),
         ),
         None => (
             Vec::new(),
@@ -129,22 +133,31 @@ pub(super) fn render_triage(
         );
     }
     if let Some(mode) = choice {
-        frame.render_widget(footer_bar(theme, mode, footer.width, 0), footer);
+        frame.render_widget(footer_bar(theme, catalog, mode, footer.width, 0), footer);
         return;
     }
-    let hints: &[(&str, &str)] = if session.current().is_some() {
-        &[
+    let hints = if session.current().is_some() {
+        [
             ("j/k/←/→", "next/prev"),
             ("Enter", "detail"),
             ("u", "undo"),
             ("?", "more"),
             ("Esc", "leave"),
         ]
+        .into_iter()
+        .filter_map(|(keys, label)| catalog.hint(RoutingDomain::Normal, keys, label))
+        .collect::<Vec<_>>()
     } else {
-        &[("k", "back"), ("u", "undo"), ("Esc", "leave")]
+        [("k", "back"), ("u", "undo"), ("Esc", "leave")]
+            .map(|(keys, label)| (keys.to_string(), label.to_string()))
+            .to_vec()
     };
+    let hints = hints
+        .iter()
+        .map(|(keys, label)| (keys.as_str(), label.as_str()))
+        .collect::<Vec<_>>();
     frame.render_widget(
-        Paragraph::new(Line::from(key_hint_spans(theme, hints))).block(
+        Paragraph::new(Line::from(key_hint_spans(theme, &hints))).block(
             Block::new()
                 .borders(Borders::TOP)
                 .border_style(Style::new().fg(theme.border)),
@@ -549,6 +562,7 @@ fn wrap_segments(segments: Vec<Vec<Span<'static>>>, width: usize) -> Vec<Line<'s
 /// here are the keys used everywhere else.
 fn decision_segments(
     theme: &Theme,
+    catalog: &CommandCatalog,
     entry: &TriageEntry,
     custom_commands: bool,
 ) -> Vec<Vec<Span<'static>>> {
@@ -590,7 +604,8 @@ fn decision_segments(
     let mut hints = decisions
         .iter()
         .filter_map(|(action, label)| {
-            preferred_shortcut_label(*action, CommandContext::Normal)
+            catalog
+                .preferred_key(*action, CommandContext::Normal)
                 .map(|key| (key, label.as_str()))
         })
         .collect::<Vec<_>>();

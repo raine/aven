@@ -142,7 +142,7 @@ impl App {
             .is_none_or(|item| item.task.id != task_id);
         self.list.record_changed_task(task_id);
         if selection_changed {
-            result.message.push_str(" · g . return");
+            result.message.push_str(&self.toast_hint("g .", "return"));
         }
     }
 

@@ -71,6 +71,7 @@ pub(crate) fn recurrence_series_at_position(
 pub(super) fn render_recurrence_series(
     frame: &mut Frame,
     theme: &Theme,
+    catalog: &crate::tui::event::CommandCatalog,
     store: &TuiStore,
     list: &mut ListSurface,
     focus: Focus,
@@ -103,6 +104,7 @@ pub(super) fn render_recurrence_series(
         super::empty_state::render_empty_state(
             frame,
             theme,
+            catalog,
             body,
             super::empty_state::recurrence_empty_state(store),
         );
@@ -390,9 +392,10 @@ fn recurrence_detail_field(
 }
 
 fn recurrence_detail_actions(
+    catalog: &crate::tui::event::CommandCatalog,
     detail: &RecurrenceSeriesDetail,
     has_current: bool,
-) -> Vec<(&'static str, &'static str)> {
+) -> Vec<(String, String)> {
     let mut actions = Vec::new();
     if has_current {
         actions.push(("Enter", "open task"));
@@ -408,6 +411,11 @@ fn recurrence_detail_actions(
     }
     actions.push(("Esc", "close"));
     actions
+        .into_iter()
+        .filter_map(|(keys, label)| {
+            catalog.hint(crate::tui::event::RoutingDomain::DetailParent, keys, label)
+        })
+        .collect()
 }
 
 fn recurrence_detail_lines(theme: &Theme, detail: &RecurrenceSeriesDetail) -> Vec<Line<'static>> {
@@ -539,6 +547,7 @@ fn recurrence_detail_height(lines: &[Line<'_>], dialog_width: u16, max_height: u
 pub(super) fn render_recurrence_detail(
     frame: &mut Frame,
     theme: &Theme,
+    catalog: &crate::tui::event::CommandCatalog,
     detail: &RecurrenceSeriesDetail,
     scroll: u16,
 ) {
@@ -566,7 +575,7 @@ pub(super) fn render_recurrence_detail(
     frame.render_widget(
         Paragraph::new(dialog_hint_line(
             theme,
-            &recurrence_detail_actions(detail, has_current),
+            &recurrence_detail_actions(catalog, detail, has_current),
         ))
         .style(Style::new().fg(theme.fg).bg(theme.bg_raised)),
         footer,
@@ -714,7 +723,14 @@ mod tests {
             .unwrap();
         assert_eq!(state.style.fg, Some(Theme::dark().success));
         let detail = detail();
-        let hint = dialog_hint_line(&Theme::dark(), &recurrence_detail_actions(&detail, true));
+        let hint = dialog_hint_line(
+            &Theme::dark(),
+            &recurrence_detail_actions(
+                &crate::tui::event::CommandCatalog::default(),
+                &detail,
+                true,
+            ),
+        );
         assert_eq!(
             line_text(&hint),
             "Enter open task  t r p pause  t r h history  t r s stop  Esc close"
@@ -731,7 +747,15 @@ mod tests {
         let backend = ratatui::backend::TestBackend::new(100, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal
-            .draw(|frame| render_recurrence_detail(frame, &Theme::dark(), &detail(), 0))
+            .draw(|frame| {
+                render_recurrence_detail(
+                    frame,
+                    &Theme::dark(),
+                    &crate::tui::event::CommandCatalog::default(),
+                    &detail(),
+                    0,
+                )
+            })
             .unwrap();
         let buffer = terminal.backend().buffer();
         let rendered = (0..buffer.area.height)
@@ -758,7 +782,15 @@ mod tests {
         let backend = ratatui::backend::TestBackend::new(100, 16);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal
-            .draw(|frame| render_recurrence_detail(frame, &Theme::dark(), &detail, 0))
+            .draw(|frame| {
+                render_recurrence_detail(
+                    frame,
+                    &Theme::dark(),
+                    &crate::tui::event::CommandCatalog::default(),
+                    &detail,
+                    0,
+                )
+            })
             .unwrap();
         let buffer = terminal.backend().buffer();
         let rendered = (0..buffer.area.height)

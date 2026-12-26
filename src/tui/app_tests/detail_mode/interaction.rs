@@ -493,8 +493,12 @@ async fn mouse_wheel_scrolls_help_overlay() {
         app.overlay,
         Some(OverlayState::Help { scroll: 0 })
     ));
-    let expected =
-        crate::tui::ui::help_scroll_cap(&app.theme, (80, 24).into(), &app.undo_description());
+    let expected = crate::tui::ui::help_scroll_cap(
+        &app.theme,
+        &app.command_catalog,
+        (80, 24).into(),
+        &app.undo_description(),
+    );
     assert!(expected > 1);
     for _ in 0..200 {
         app.dispatch_mouse(mouse_wheel(MouseEventKind::ScrollDown), (80, 24).into())
@@ -860,12 +864,18 @@ async fn wrapped_help_keyboard_and_mouse_reach_matching_endpoints_after_resize()
             let cap = if detail {
                 crate::tui::ui::detail_help_scroll_cap(
                     &app.theme,
+                    &app.command_catalog,
                     size,
                     app.help_detail_focus(),
                     &app.undo_description(),
                 )
             } else {
-                crate::tui::ui::help_scroll_cap(&app.theme, size, &app.undo_description())
+                crate::tui::ui::help_scroll_cap(
+                    &app.theme,
+                    &app.command_catalog,
+                    size,
+                    &app.undo_description(),
+                )
             };
             app.overlay = Some(if detail {
                 OverlayState::DetailHelp { scroll: u16::MAX }

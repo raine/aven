@@ -507,6 +507,7 @@ fn large_attachment_preview_stays_inside_its_border() {
     terminal
         .draw(|frame| {
             let render_context = DetailRenderContext {
+                catalog: &crate::tui::event::CommandCatalog::default(),
                 theme: &Theme::dark(),
                 terminal_area: frame.area(),
                 scroll: 0,
