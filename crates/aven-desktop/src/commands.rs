@@ -5,7 +5,7 @@ use std::rc::Rc;
 use aven_core::choices::TaskStatus;
 use aven_core::ids::TaskId;
 use aven_host::store::TaskQuery;
-use gpui::{Bounds, ClipboardItem, Context, Pixels, Window, size};
+use gpui::{App, Bounds, ClipboardItem, Context, Pixels, Window, size};
 
 use crate::actions::*;
 use crate::adapter::{
@@ -13,6 +13,7 @@ use crate::adapter::{
 };
 use crate::images::{clipboard_image, pasted_image, read_image};
 use crate::input;
+use crate::keymap::shown;
 use crate::kit::*;
 use crate::overlays::{Entry, Mark, MenuOptions};
 use crate::shell::Root;
@@ -752,11 +753,11 @@ impl Root {
             return;
         }
         let entries = vec![
-            Entry::action("Blocker", "", AddBlocker),
-            Entry::action("Related task", "", AddRelated),
+            Entry::action("Blocker", AddBlocker, cx),
+            Entry::action("Related task", AddRelated, cx),
             Entry::new("Image", |root, _, cx| root.add_image_from_disk(cx)),
-            Entry::action("Metadata field", "", EditMetadata),
-            Entry::action("Note", "", FocusNote),
+            Entry::action("Metadata field", EditMetadata, cx),
+            Entry::action("Note", FocusNote, cx),
         ];
         self.open_menu(
             entries,
@@ -773,17 +774,16 @@ impl Root {
             return;
         };
         let last = if row.deleted {
-            Entry::action("Restore", "t R", RestoreTask)
+            Entry::action("Restore", RestoreTask, cx)
         } else {
-            delete_entry()
+            delete_entry(cx)
         };
         let entries = vec![
-            Entry::action("Expand", "↩", Expand).mark(Mark::Icon("icons/ic-expand.svg")),
-            Entry::action("Copy ref", "y r", CopyRef).mark(Mark::Icon("icons/ic-copy.svg")),
-            Entry::action("Copy task as Markdown", "y m", CopyReport)
+            Entry::action("Expand", Expand, cx).mark(Mark::Icon("icons/ic-expand.svg")),
+            Entry::action("Copy ref", CopyRef, cx).mark(Mark::Icon("icons/ic-copy.svg")),
+            Entry::action("Copy task as Markdown", CopyReport, cx)
                 .mark(Mark::Icon("icons/ic-copy.svg")),
-            Entry::action("Mark canceled", "x", CancelTask)
-                .mark(Mark::Status(TaskStatus::Canceled)),
+            Entry::action("Mark canceled", CancelTask, cx).mark(Mark::Status(TaskStatus::Canceled)),
             last,
         ];
         let options = MenuOptions {
@@ -847,30 +847,30 @@ impl Root {
         };
         let anchor = Bounds::new(at, size(px(0.), px(0.)));
         let entries = vec![
-            Entry::action("Expand", "↩", Expand).mark(Mark::Icon("icons/ic-expand.svg")),
-            Entry::action("Done", "d", MarkDone)
+            Entry::action("Expand", Expand, cx).mark(Mark::Icon("icons/ic-expand.svg")),
+            Entry::action("Done", MarkDone, cx)
                 .mark(Mark::Status(TaskStatus::Done))
                 .sep(),
-            Entry::action("Cancel", "x", CancelTask).mark(Mark::Status(TaskStatus::Canceled)),
+            Entry::action("Cancel", CancelTask, cx).mark(Mark::Status(TaskStatus::Canceled)),
             Entry::new("Status", move |root, window, cx| {
                 root.pick_status_at(anchor, window, cx);
             })
-            .hint("s")
+            .hint(shown(&ChangeStatus, cx).unwrap_or_default())
             .mark(Mark::Status(row.status))
             .sep(),
             Entry::new("Priority", move |root, window, cx| {
                 root.pick_priority_at(anchor, window, cx);
             })
-            .hint("!")
+            .hint(shown(&ChangePriority, cx).unwrap_or_default())
             .mark(Mark::Priority(row.priority)),
-            Entry::action("Schedule", "e a", EditAvailability)
+            Entry::action("Schedule", EditAvailability, cx)
                 .mark(Mark::Icon("icons/ic-upcoming.svg")),
-            Entry::action("Labels", "e l", EditLabels).mark(Mark::Icon("icons/ic-labels.svg")),
-            Entry::action("Copy ref", "y r", CopyRef)
+            Entry::action("Labels", EditLabels, cx).mark(Mark::Icon("icons/ic-labels.svg")),
+            Entry::action("Copy ref", CopyRef, cx)
                 .mark(Mark::Icon("icons/ic-copy.svg"))
                 .sep(),
-            Entry::action("Publish as secret gist", "t g", PublishGist),
-            delete_entry(),
+            Entry::action("Publish as secret gist", PublishGist, cx),
+            delete_entry(cx),
         ];
         let options = MenuOptions {
             plain: true,
@@ -1287,56 +1287,57 @@ impl Root {
                 Entry::head("Toast"),
                 Entry::action(
                     format!("{}: {}", action.label(), toast.title),
-                    by_platform!("⌘↩", "Ctrl+↩"),
                     RunToastAction,
+                    cx,
                 ),
             ]);
         }
         entries.extend([
             Entry::head("Task"),
-            Entry::action("New task", "a", NewTask),
-            Entry::action("Search tasks", "/", OpenSearch),
+            Entry::action("New task", NewTask, cx),
+            Entry::action("Search tasks", OpenSearch, cx),
         ]);
         if let Some(row) = self.session.target_row() {
             entries.extend([
-                Entry::action("Mark done", "d", MarkDone),
-                Entry::action("Mark canceled", "x", CancelTask),
-                Entry::action("Choose status", "s", ChangeStatus),
-                Entry::action("Choose priority", "!", ChangePriority),
-                Entry::action("Edit schedule", "e a", EditAvailability),
-                Entry::action("Edit labels", "e l", EditLabels),
-                Entry::action("Move to project", "e j", ChangeProject),
-                Entry::action("Add blocker", "t B", AddBlocker),
-                Entry::action("Add related task", "t l", AddRelated),
-                Entry::action("Edit metadata", "e m", EditMetadata),
-                Entry::action("Add note", "n", FocusNote),
-                Entry::action("Rename task", "e t", RenameTask),
-                Entry::action("Expand task", "↩", Expand),
-                Entry::action("Add to epic", "t c", AddToEpic),
-                Entry::action("Publish as secret gist", "t g", PublishGist),
+                Entry::action("Mark done", MarkDone, cx),
+                Entry::action("Mark canceled", CancelTask, cx),
+                Entry::action("Choose status", ChangeStatus, cx),
+                Entry::action("Choose priority", ChangePriority, cx),
+                Entry::action("Edit schedule", EditAvailability, cx),
+                Entry::action("Edit labels", EditLabels, cx),
+                Entry::action("Move to project", ChangeProject, cx),
+                Entry::action("Add blocker", AddBlocker, cx),
+                Entry::action("Add related task", AddRelated, cx),
+                Entry::action("Edit metadata", EditMetadata, cx),
+                Entry::action("Add note", FocusNote, cx),
+                Entry::action("Rename task", RenameTask, cx)
+                    .hint(shown(&EditTitle, cx).unwrap_or_default()),
+                Entry::action("Expand task", Expand, cx),
+                Entry::action("Add to epic", AddToEpic, cx),
+                Entry::action("Publish as secret gist", PublishGist, cx),
             ]);
             entries.push(if row.deleted {
-                Entry::action("Restore task", "t R", RestoreTask)
+                Entry::action("Restore task", RestoreTask, cx)
             } else {
-                Entry::action("Delete task", "t D", DeleteTask)
+                Entry::action("Delete task", DeleteTask, cx)
             });
             entries.extend([
                 Entry::head("Copy"),
-                Entry::action("Copy ref", "y r", CopyRef),
-                Entry::action("Copy title", "y t", CopyTitle),
-                Entry::action("Copy task as Markdown", "y m", CopyReport),
+                Entry::action("Copy ref", CopyRef, cx),
+                Entry::action("Copy title", CopyTitle, cx),
+                Entry::action("Copy task as Markdown", CopyReport, cx),
             ]);
         }
         entries.extend([
-            Entry::action("New epic", "", NewEpic),
-            Entry::action("Review tasks", "", ReviewTasks),
-            Entry::action("Mark all visible tasks", "t V", MarkVisible),
-            Entry::action("Clear marks", "t C", ClearMarks),
-            Entry::action("Group tasks", "v g", PickGroup),
+            Entry::action("New epic", NewEpic, cx),
+            Entry::action("Review tasks", ReviewTasks, cx),
+            Entry::action("Mark all visible tasks", MarkVisible, cx),
+            Entry::action("Clear marks", ClearMarks, cx),
+            Entry::action("Group tasks", PickGroup, cx),
             Entry::head("Go to"),
         ]);
-        for (query, name, _, key, _) in VIEWS {
-            entries.push(Entry::action(format!("Go to {name}"), key, ShowView(query)));
+        for (query, name, _, _) in VIEWS {
+            entries.push(Entry::action(format!("Go to {name}"), ShowView(query), cx));
         }
         for project in &snapshot.projects {
             let key = project.key.clone();
@@ -1350,7 +1351,7 @@ impl Root {
                 .mark(Mark::Project(project.key.clone())),
             );
         }
-        entries.push(Entry::action("All projects", "g a", AllProjects));
+        entries.push(Entry::action("All projects", AllProjects, cx));
         for workspace in &snapshot.workspaces {
             let key = workspace.key.clone();
             entries.push(Entry::new(
@@ -1362,19 +1363,19 @@ impl Root {
         }
         entries.extend([
             Entry::head("App"),
-            Entry::action("Keyboard shortcuts", "?", OpenHelp),
-            Entry::action("About Aven", "", OpenAbout),
-            Entry::action("Sync now", "S", SyncNow),
-            Entry::action("Open sync", "", OpenSync),
-            Entry::action("Settings", by_platform!("⌘,", "Ctrl+,"), OpenSettings),
+            Entry::action("Keyboard shortcuts", OpenHelp, cx),
+            Entry::action("About Aven", OpenAbout, cx),
+            Entry::action("Sync now", SyncNow, cx),
+            Entry::action("Open sync", OpenSync, cx),
+            Entry::action("Settings", OpenSettings, cx),
             Entry::action(
                 if crate::theme::theme(cx).dark {
                     "Use light theme"
                 } else {
                     "Use dark theme"
                 },
-                "",
                 ToggleTheme,
+                cx,
             ),
         ]);
         let options = MenuOptions {
@@ -1441,8 +1442,8 @@ impl Root {
     }
 }
 
-fn delete_entry() -> Entry {
-    Entry::action("Delete", "t D", DeleteTask)
+fn delete_entry(cx: &App) -> Entry {
+    Entry::action("Delete", DeleteTask, cx)
         .mark(Mark::Icon("icons/ic-trash.svg"))
         .sep()
         .danger()

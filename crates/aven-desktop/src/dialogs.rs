@@ -17,6 +17,7 @@ use gpui::{
 use crate::actions::*;
 use crate::adapter::{Command, Image, SearchHit, SearchInput, SyncPhase};
 use crate::input::{Editor, EditorEvent, Mode};
+use crate::keymap::Keymap;
 use crate::kit::*;
 use crate::overlays::reveal_item;
 use crate::session::SyncPage;
@@ -46,105 +47,131 @@ const SEARCH_LIST_PADDING: f32 = 6.;
 
 pub(crate) type SavePromptText = Rc<dyn Fn(&mut Root, String, &mut Window, &mut Context<Root>)>;
 
-const HELP: [(&str, &[(&str, &str)]); 6] = [
+/// A line of the help: what it says, the commands whose keys it shows, and what
+/// to press after them.
+pub(crate) type HelpLine = (&'static str, &'static [&'static str], &'static str);
+
+pub(crate) const HELP: [(&str, &[HelpLine]); 6] = [
     (
         "Move",
         &[
-            ("Next, previous", "j / k"),
-            ("Top of list", "g g"),
-            ("Expand task", "↩"),
-            ("Previous, next", "[ / ]"),
-            ("Close", "Esc"),
-            ("All projects", "g a"),
-            ("Project", "g p"),
-            ("Workspace", "g w"),
-            ("Toggle inspector", "g d"),
-            ("Toggle sidebar", "g b"),
-            ("Jump to blocker", "g B"),
-            ("Jump to epic", "g e"),
-            ("Focus epic tasks", "c"),
+            ("Next, previous", &["move-down", "move-up"], ""),
+            ("Top of list", &["first"], ""),
+            ("Expand task", &["detail"], ""),
+            ("Close", &["close"], ""),
+            ("All projects", &["scope-all"], ""),
+            ("Project", &["scope-project"], ""),
+            ("Workspace", &["workspace-switch"], ""),
+            ("Toggle inspector", &["toggle-inspector"], ""),
+            ("Toggle sidebar", &["toggle-sidebar"], ""),
+            ("Jump to blocker", &["go-to-blocker"], ""),
+            ("Jump to epic", &["go-to-epic"], ""),
+            ("Focus epic tasks", &["focus-epic-tasks"], ""),
         ],
     ),
     (
         "Change",
         &[
-            ("New task", "a"),
-            ("Status", "s, then i b t a d x"),
-            ("Priority", "!, then n l m h u"),
-            ("Done", "d"),
-            ("Canceled", "x"),
-            ("Mark", "Space"),
-            ("Extend marks", by_platform!("⇧J / ⇧K", "Shift+J / Shift+K")),
-            ("Mark visible", "t V"),
-            ("Clear marks", "t C"),
-            ("Add to epic", "t c"),
-            ("Note", "n"),
-            ("Undo", "u"),
-            ("Toast action", by_platform!("⌘↩", "Ctrl+↩")),
-            ("Title", "e t"),
-            ("Description", "e d"),
-            ("Project", "e j"),
-            ("Availability", "e a"),
-            ("Due date", "e u"),
-            ("Labels", "e l"),
-            ("Metadata", "e m"),
-            ("Priority", "e p"),
+            ("New task", &["add-task"], ""),
+            ("Status", &["status-picker"], ", then i b t a d x"),
+            ("Priority", &["edit-priority"], ", then n l m h u"),
+            ("Done", &["toggle-done"], ""),
+            ("Canceled", &["toggle-canceled"], ""),
+            ("Mark", &["toggle-mark"], ""),
+            (
+                "Extend marks",
+                &["extend-marks-down", "extend-marks-up"],
+                "",
+            ),
+            ("Mark visible", &["toggle-mark-all"], ""),
+            ("Clear marks", &["clear-marks"], ""),
+            ("Add to epic", &["add-to-epic"], ""),
+            ("Note", &["add-note"], ""),
+            ("Paste image", &["paste-image"], ""),
+            ("Undo", &["undo"], ""),
+            ("Toast action", &["toast-action"], ""),
+            ("Title", &["edit-title"], ""),
+            ("Description", &["edit-description"], ""),
+            ("Project", &["edit-project"], ""),
+            ("Availability", &["edit-availability"], ""),
+            ("Due date", &["edit-due"], ""),
+            ("Labels", &["edit-labels"], ""),
+            ("Metadata", &["edit-metadata"], ""),
         ],
     ),
     (
         "Task",
         &[
-            ("Delete", "t D"),
-            ("Restore", "t R"),
-            ("Blockers", "t B"),
-            ("Remove blocker", "t U"),
-            ("Related", "t l"),
-            ("Move lane", "< / >"),
+            ("Delete", &["delete"], ""),
+            ("Restore", &["restore"], ""),
+            ("Blockers", &["add-dependency"], ""),
+            ("Remove blocker", &["remove-dependency"], ""),
+            ("Related", &["add-related"], ""),
+            ("Move lane", &["move-column-left", "move-column-right"], ""),
+            ("Set Inbox", &["status-inbox"], ""),
+            ("Set Backlog", &["status-backlog"], ""),
+            ("Set Todo", &["status-todo"], ""),
+            ("Set Active", &["status-active"], ""),
+            ("Set Done", &["status-done"], ""),
+            ("Set Canceled", &["status-canceled"], ""),
         ],
     ),
     (
         "Views",
         &[
-            ("Queue", "v q"),
-            ("Ready", "v y"),
-            ("Inbox", "v i"),
-            ("Upcoming", "v p"),
-            ("Overdue", "v x"),
-            ("Blocked", "v k"),
-            ("Epics", "v e"),
-            ("Recurring", "v u"),
-            ("Done", "v d"),
-            ("Conflicts", "v c"),
-            ("Recent", "v r"),
-            ("Columns or list", "v l"),
+            ("Queue", &["view-queue"], ""),
+            ("Ready", &["view-ready"], ""),
+            ("Inbox", &["view-inbox"], ""),
+            ("Upcoming", &["view-upcoming"], ""),
+            ("Overdue", &["view-overdue"], ""),
+            ("Blocked", &["view-blocked"], ""),
+            ("Epics", &["view-epics"], ""),
+            ("Recurring", &["view-recurring"], ""),
+            ("Done", &["view-done"], ""),
+            ("Open", &["view-open"], ""),
+            ("Backlog", &["view-backlog"], ""),
+            ("Todo", &["view-todo"], ""),
+            ("Active", &["view-active"], ""),
+            ("Conflicts", &["view-conflicts"], ""),
+            ("Recent", &["view-recent"], ""),
+            ("Search results", &["view-search"], ""),
+            ("Columns or list", &["layout-toggle"], ""),
         ],
     ),
     (
         "Find",
         &[
-            ("Search", "/"),
-            ("Palette", by_platform!("⌘K or :", "Ctrl+K or :")),
-            ("Filter label", "f l"),
-            ("Filter priority", "f p"),
-            ("Deleted", "f x"),
-            ("Metadata", "f m"),
-            ("Recurring state", "f r"),
-            ("Clear", "f c"),
-            ("Order", "o, then p d a c u j t, r reverses"),
-            ("Group", "v g, then s j p n"),
+            ("Search", &["search"], ""),
+            ("Palette", &["command"], ""),
+            ("Filter", &["filter-picker"], ""),
+            ("Filter label", &["filter-label"], ""),
+            ("Filter priority", &["filter-priority"], ""),
+            ("Deleted", &["filter-deleted"], ""),
+            ("Metadata", &["filter-metadata"], ""),
+            ("Recurring state", &["filter-recurring-lifecycle"], ""),
+            ("Clear", &["filter-clear"], ""),
+            (
+                "Order",
+                &["order-picker"],
+                ", then p d a c u j t, r reverses",
+            ),
+            ("Group", &["group-picker"], ", then s j p n"),
         ],
     ),
     (
-        "Copy and sync",
+        "Copy and app",
         &[
-            ("Ref", "y r"),
-            ("ID", "y i"),
-            ("Title", "y t"),
-            ("Description", "y d"),
-            ("Notes", "y n"),
-            ("Markdown", "y m"),
-            ("Secret gist", "t g"),
-            ("This help", "?"),
+            ("Ref", &["copy-ref"], ""),
+            ("ID", &["copy-id"], ""),
+            ("Title", &["copy-title"], ""),
+            ("Description", &["copy-description"], ""),
+            ("Title and description", &["copy-text"], ""),
+            ("Notes", &["copy-notes"], ""),
+            ("Markdown", &["copy-markdown"], ""),
+            ("Secret gist", &["create-gist"], ""),
+            ("Sync now", &["sync-now"], ""),
+            ("Settings", &["settings"], ""),
+            ("This help", &["help"], ""),
         ],
     ),
 ];
@@ -1349,7 +1376,11 @@ impl Root {
                     .text_color(t.muted)
                     .child(family),
             );
-            for (text, key) in keys {
+            for (text, commands, then) in keys {
+                let mut key = cx.global::<Keymap>().help(commands);
+                if !key.is_empty() {
+                    key.push_str(then);
+                }
                 column = column.child(
                     div()
                         .flex()
@@ -1365,7 +1396,7 @@ impl Root {
                                 .font_family(MONO)
                                 .text_right()
                                 .text_color(t.accent)
-                                .child(*key),
+                                .child(key),
                         ),
                 );
             }

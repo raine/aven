@@ -1798,10 +1798,9 @@ impl Composer {
             .child(div().flex_1())
             .child(
                 btn("c-discard", "Discard", t)
-                    .hint(
-                        Hint::new("Clear the draft and start over")
-                            .keys(by_platform!("⌘⇧⌫", "Ctrl+Shift+Backspace")),
-                    )
+                    .hint(Hint::new("Clear the draft and start over").keys(
+                        gpui::SharedString::from(by_platform!("⌘⇧⌫", "Ctrl+Shift+Backspace")),
+                    ))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.discard_draft(&DiscardDraft, window, cx);
                     }))

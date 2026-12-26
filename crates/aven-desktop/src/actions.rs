@@ -109,6 +109,8 @@ actions!(
         CycleLifecycle,
         PublishGist,
         ReviewTasks,
+        ReviewPriority,
+        ReviewDefer,
         ReviewKeep,
         ReviewSkip,
         ReviewBack,
@@ -136,203 +138,84 @@ pub struct SetStatus(pub TaskStatus);
 #[action(namespace = aven, no_json)]
 pub struct ReviewDecide(pub char);
 
-/// Every list the app can show: key, name, icon, chord key and hint.
-pub const VIEWS: [(TaskQuery, &str, &str, &str, &str); 15] = [
+/// Every list the app can show: query, name, icon and hint.
+pub const VIEWS: [(TaskQuery, &str, &str, &str); 15] = [
     (
         TaskQuery::Queue,
         "Queue",
         "icons/ic-queue.svg",
-        "v q",
         "Open and available, most urgent first",
     ),
     (
         TaskQuery::Ready,
         "Ready",
         "icons/ic-ready.svg",
-        "v y",
         "Unblocked and available, including Inbox and Backlog",
     ),
     (
         TaskQuery::Inbox,
         "Inbox",
         "icons/ic-inbox.svg",
-        "v i",
         "Captured, not yet decided",
     ),
     (
         TaskQuery::Upcoming,
         "Upcoming",
         "icons/ic-upcoming.svg",
-        "v p",
         "Deferred tasks, by when they become available",
     ),
     (
         TaskQuery::Overdue,
         "Overdue",
         "icons/ic-overdue.svg",
-        "v x",
         "Past due and available now",
     ),
     (
         TaskQuery::Blocked,
         "Blocked",
         "icons/ic-blocked.svg",
-        "v k",
         "Waiting on open dependencies",
     ),
     (
         TaskQuery::Epics,
         "Epics",
         "icons/ic-epics.svg",
-        "v e",
         "Open epics. Closed ones stay under Show closed.",
     ),
     (
         TaskQuery::Recurring,
         "Recurring Tasks",
         "icons/ic-recurring.svg",
-        "v u",
         "",
     ),
     (
         TaskQuery::Done,
         "Done",
         "icons/ic-done.svg",
-        "v d",
         "Done and canceled, newest first",
     ),
-    (TaskQuery::Open, "Open", "icons/ic-open.svg", "v o", ""),
-    (
-        TaskQuery::Backlog,
-        "Backlog",
-        "icons/ic-backlog.svg",
-        "v b",
-        "",
-    ),
-    (TaskQuery::Todo, "Todo", "icons/ic-todo.svg", "v t", ""),
-    (
-        TaskQuery::Active,
-        "Active",
-        "icons/ic-active.svg",
-        "v a",
-        "",
-    ),
+    (TaskQuery::Open, "Open", "icons/ic-open.svg", ""),
+    (TaskQuery::Backlog, "Backlog", "icons/ic-backlog.svg", ""),
+    (TaskQuery::Todo, "Todo", "icons/ic-todo.svg", ""),
+    (TaskQuery::Active, "Active", "icons/ic-active.svg", ""),
     (
         TaskQuery::RecentActions,
         "Recent actions",
         "icons/ic-recent.svg",
-        "v r",
         "",
     ),
     (
         TaskQuery::Conflicts,
         "Conflicts",
         "icons/ic-conflicts.svg",
-        "v c",
         "Fields that differ between devices",
     ),
 ];
 
-/// What each chord's second key does, for the hint bar.
-pub const CHORDS: [(&str, &[(&str, &str)]); 6] = [
-    (
-        "g",
-        &[
-            ("g", "Top"),
-            ("a", "All projects"),
-            ("p", "Project"),
-            ("w", "Workspace"),
-            ("d", "Inspector"),
-            ("b", "Sidebar"),
-            ("B", "Jump to blocker"),
-            ("e", "Jump to epic"),
-        ],
-    ),
-    (
-        "v",
-        &[
-            ("q", "Queue"),
-            ("y", "Ready"),
-            ("k", "Blocked"),
-            ("x", "Overdue"),
-            ("o", "Open"),
-            ("i", "Inbox"),
-            ("b", "Backlog"),
-            ("t", "Todo"),
-            ("a", "Active"),
-            ("d", "Done"),
-            ("c", "Conflicts"),
-            ("e", "Epics"),
-            ("u", "Recurring Tasks"),
-            ("r", "Recent actions"),
-            ("p", "Upcoming"),
-            ("s", "Search results"),
-            ("l", "List or columns"),
-            ("g", "Group"),
-        ],
-    ),
-    (
-        "f",
-        &[
-            ("l", "Label"),
-            ("p", "Priority"),
-            ("m", "Metadata"),
-            ("x", "Deleted"),
-            ("r", "Recurring state"),
-            ("c", "Clear"),
-        ],
-    ),
-    (
-        "e",
-        &[
-            ("t", "Title"),
-            ("d", "Description"),
-            ("j", "Project"),
-            ("p", "Priority"),
-            ("a", "Availability"),
-            ("u", "Due date"),
-            ("l", "Labels"),
-            ("m", "Metadata"),
-        ],
-    ),
-    (
-        "t",
-        &[
-            ("i", "Inbox"),
-            ("b", "Backlog"),
-            ("t", "Todo"),
-            ("a", "Active"),
-            ("d", "Done"),
-            ("x", "Canceled"),
-            ("D", "Delete"),
-            ("R", "Restore"),
-            ("B", "Blockers"),
-            ("U", "Remove blocker"),
-            ("l", "Related"),
-            ("c", "Epic"),
-            ("V", "Mark visible"),
-            ("C", "Clear marks"),
-            ("g", "Gist"),
-        ],
-    ),
-    (
-        "y",
-        &[
-            ("r", "Ref"),
-            ("i", "ID"),
-            ("t", "Title"),
-            ("d", "Description"),
-            ("a", "Title and description"),
-            ("n", "Notes"),
-            ("m", "Markdown"),
-        ],
-    ),
-];
-
-pub fn key_bindings() -> Vec<KeyBinding> {
-    let main = Some("Aven && !TextInput && !Overlay && !Review && !Settings");
+/// The keys no setting changes: the system's and the window's, and those of
+/// dialogs, the composer, the launcher, reviews and the welcome page.
+pub fn fixed_key_bindings() -> Vec<KeyBinding> {
     let settings = Some("Settings && !TextInput && !Overlay");
-    let anywhere = Some("Aven && !TextInput && !Overlay && !Review");
     let review = Some("Review && !TextInput && !Overlay");
     let dialog = Some("Dialog");
     let composer = Some("Composer");
@@ -340,7 +223,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     let suggesting = Some("Suggesting > TextInput");
     let search = Some("Search > TextInput");
     let welcome = Some("Welcome && !TextInput && !Overlay");
-    let mut bindings = vec![
+    vec![
         KeyBinding::new(secondary!("q"), Quit, None),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-h", Hide, None),
@@ -353,92 +236,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         #[cfg(target_os = "linux")]
         KeyBinding::new("f11", ToggleFullScreen, None),
         KeyBinding::new(secondary!("w"), CloseWindow, None),
-        KeyBinding::new(secondary!("n"), NewTask, None),
-        KeyBinding::new(secondary!("k"), OpenPalette, Some("Aven && !Overlay")),
-        KeyBinding::new("a", NewTask, main),
-        KeyBinding::new("shift-s", SyncNow, anywhere),
-        KeyBinding::new(secondary!(","), OpenSettings, Some("Aven && !Overlay")),
         KeyBinding::new("escape", CloseSettings, settings),
-        KeyBinding::new("j", MoveDown, main),
-        KeyBinding::new("k", MoveUp, main),
-        KeyBinding::new("down", MoveDown, main),
-        KeyBinding::new("up", MoveUp, main),
-        KeyBinding::new("]", MoveDown, main),
-        KeyBinding::new("[", MoveUp, main),
-        KeyBinding::new("enter", Expand, main),
-        KeyBinding::new("escape", Back, main),
-        KeyBinding::new("d", MarkDone, main),
-        KeyBinding::new("x", CancelTask, main),
-        KeyBinding::new("s", ChangeStatus, main),
-        KeyBinding::new("!", ChangePriority, main),
-        KeyBinding::new("shift-1", ChangePriority, main),
-        KeyBinding::new("n", FocusNote, main),
-        KeyBinding::new("u", input::Undo, main),
-        KeyBinding::new(secondary!("z"), input::Undo, main),
-        KeyBinding::new(secondary!("v"), PasteImage, main),
-        KeyBinding::new("space", ToggleMark, main),
-        KeyBinding::new("J", ExtendMarksDown, main),
-        KeyBinding::new("shift-j", ExtendMarksDown, main),
-        KeyBinding::new("K", ExtendMarksUp, main),
-        KeyBinding::new("shift-k", ExtendMarksUp, main),
-        KeyBinding::new("c", FocusChild, main),
-        KeyBinding::new("o", PickOrder, main),
-        KeyBinding::new("/", OpenSearch, main),
-        KeyBinding::new(":", OpenPalette, main),
-        KeyBinding::new("shift-;", OpenPalette, main),
-        KeyBinding::new("?", OpenHelp, main),
-        KeyBinding::new("shift-/", OpenHelp, main),
-        KeyBinding::new("<", LaneBack, main),
-        KeyBinding::new("shift-,", LaneBack, main),
-        KeyBinding::new(">", LaneOn, main),
-        KeyBinding::new("shift-.", LaneOn, main),
-        KeyBinding::new("e t", EditTitle, main),
-        KeyBinding::new("e d", EditDescription, main),
-        KeyBinding::new("e j", ChangeProject, main),
-        KeyBinding::new("e p", ChangePriority, main),
-        KeyBinding::new("e a", EditAvailability, main),
-        KeyBinding::new("e u", EditDue, main),
-        KeyBinding::new("e l", EditLabels, main),
-        KeyBinding::new("e m", EditMetadata, main),
-        KeyBinding::new("t i", SetStatus(TaskStatus::Inbox), main),
-        KeyBinding::new("t b", SetStatus(TaskStatus::Backlog), main),
-        KeyBinding::new("t t", SetStatus(TaskStatus::Todo), main),
-        KeyBinding::new("t a", SetStatus(TaskStatus::Active), main),
-        KeyBinding::new("t d", SetStatus(TaskStatus::Done), main),
-        KeyBinding::new("t x", SetStatus(TaskStatus::Canceled), main),
-        KeyBinding::new("t shift-d", DeleteTask, main),
-        KeyBinding::new("t shift-r", RestoreTask, main),
-        KeyBinding::new("t shift-b", AddBlocker, main),
-        KeyBinding::new("t shift-u", RemoveBlocker, main),
-        KeyBinding::new("t l", AddRelated, main),
-        KeyBinding::new("t c", AddToEpic, main),
-        KeyBinding::new("t shift-v", MarkVisible, main),
-        KeyBinding::new("t shift-c", ClearMarks, main),
-        KeyBinding::new("t g", PublishGist, main),
-        KeyBinding::new("g g", JumpToTop, main),
-        KeyBinding::new("g a", AllProjects, main),
-        KeyBinding::new("g p", PickProject, main),
-        KeyBinding::new("g w", PickWorkspace, main),
-        KeyBinding::new("g b", ToggleSidebar, main),
-        KeyBinding::new("g d", ToggleDetails, main),
-        KeyBinding::new("g shift-b", JumpToBlocker, main),
-        KeyBinding::new("g e", JumpToEpic, main),
-        KeyBinding::new("v l", ToggleLayout, main),
-        KeyBinding::new("v g", PickGroup, main),
-        KeyBinding::new("v s", ShowView(TaskQuery::Search), main),
-        KeyBinding::new("f l", PickLabelFilter, main),
-        KeyBinding::new("f p", PickPriorityFilter, main),
-        KeyBinding::new("f m", PickMetadataFilter, main),
-        KeyBinding::new("f x", CycleDeleted, main),
-        KeyBinding::new("f r", CycleLifecycle, main),
-        KeyBinding::new("f c", ClearFilters, main),
-        KeyBinding::new("y r", CopyRef, main),
-        KeyBinding::new("y i", CopyId, main),
-        KeyBinding::new("y t", CopyTitle, main),
-        KeyBinding::new("y d", CopyDescription, main),
-        KeyBinding::new("y a", CopyTitleAndDescription, main),
-        KeyBinding::new("y n", CopyNotes, main),
-        KeyBinding::new("y m", CopyReport, main),
         KeyBinding::new("t", ReviewDecide('t'), review),
         KeyBinding::new("b", ReviewDecide('b'), review),
         KeyBinding::new("a", ReviewDecide('a'), review),
@@ -450,9 +248,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("space", ReviewSkip, review),
         KeyBinding::new("escape", ReviewExit, review),
         KeyBinding::new("enter", ReviewNext, review),
-        KeyBinding::new("!", ChangePriority, review),
-        KeyBinding::new("shift-1", ChangePriority, review),
-        KeyBinding::new("e", EditAvailability, review),
+        KeyBinding::new("!", ReviewPriority, review),
+        KeyBinding::new("shift-1", ReviewPriority, review),
+        KeyBinding::new("e", ReviewDefer, review),
         KeyBinding::new(secondary!("enter"), CreateTask, composer),
         #[cfg(target_os = "macos")]
         KeyBinding::new("ctrl-enter", CreateTask, composer),
@@ -493,28 +291,17 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("up", MoveUp, Some("Dialog && Notes")),
         KeyBinding::new("pagedown", HelpPageDown, Some("Dialog && Notes")),
         KeyBinding::new("pageup", HelpPageUp, Some("Dialog && Notes")),
-        KeyBinding::new(
-            secondary!("enter"),
-            RunToastAction,
-            Some("Aven && !TextInput && !Overlay"),
-        ),
         KeyBinding::new("enter", Accept, Some("Dialog && !TextInput")),
         KeyBinding::new("tab", NextField, dialog),
         KeyBinding::new("shift-tab", PreviousField, dialog),
         KeyBinding::new("a", FocusWelcome, welcome),
         KeyBinding::new("/", FocusWelcome, welcome),
-        KeyBinding::new("?", OpenHelp, welcome),
-        KeyBinding::new("shift-/", OpenHelp, welcome),
         KeyBinding::new(
             secondary!("enter"),
             WelcomeDetails,
             Some("WelcomeInput > TextInput"),
         ),
-    ];
-    for (query, _, _, key, _) in VIEWS {
-        bindings.push(KeyBinding::new(key, ShowView(query), main));
-    }
-    bindings
+    ]
 }
 
 pub fn menus() -> Vec<Menu> {
@@ -624,38 +411,4 @@ pub fn menus() -> Vec<Menu> {
         ]),
         Menu::new("Help").items([MenuItem::action("Keyboard Shortcuts", OpenHelp)]),
     ]
-}
-
-#[cfg(test)]
-mod tests {
-    use std::any::TypeId;
-
-    #[test]
-    fn gg_chord_binds_to_jump_to_top() {
-        let bindings = super::key_bindings();
-        assert!(bindings.iter().any(|binding| {
-            binding.action().type_id() == TypeId::of::<super::JumpToTop>()
-                && binding
-                    .keystrokes()
-                    .iter()
-                    .map(|key| key.inner().key.as_str())
-                    .eq(["g", "g"])
-        }));
-    }
-
-    /// Super belongs to the desktop on Linux.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_bindings_leave_super_to_the_desktop() {
-        for binding in crate::input::key_bindings()
-            .into_iter()
-            .chain(super::key_bindings())
-        {
-            let keys = binding.keystrokes();
-            assert!(
-                keys.iter().all(|key| !key.inner().modifiers.platform),
-                "{keys:?}"
-            );
-        }
-    }
 }

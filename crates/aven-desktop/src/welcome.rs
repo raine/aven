@@ -15,6 +15,7 @@ use crate::adapter::{SyncPhase, first_project_prefix};
 use crate::draft::{Draft, parse_title};
 use crate::input::{Editor, EditorEvent, Mode};
 use crate::intro::{self, Colors, LANDED};
+use crate::keymap::shown;
 use crate::kit::*;
 use crate::shell::Root;
 use crate::sync_ops::SyncRequest;
@@ -551,7 +552,7 @@ impl Root {
                             .child(
                                 link("welcome-help", &t)
                                     .child("Keyboard shortcuts")
-                                    .child(kbd("?", t.faint))
+                                    .children(shown(&OpenHelp, cx).map(|keys| kbd(keys, t.faint)))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_help(&OpenHelp, window, cx);
                                     })),

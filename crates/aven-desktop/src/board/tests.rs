@@ -169,7 +169,7 @@ const LANES: [(&str, TaskStatus); 5] = [
 ];
 
 /// `count` tasks in each column but the last, which is empty.
-fn snapshot(count: usize) -> Snapshot {
+pub(crate) fn snapshot(count: usize) -> Snapshot {
     let mut snapshot = Snapshot::default();
     snapshot.view.query = TaskQuery::Open;
     snapshot.view.columns = true;
@@ -189,20 +189,19 @@ fn snapshot(count: usize) -> Snapshot {
     snapshot
 }
 
-struct BoardWindow {
-    cx: VisualTestContext,
-    window: WindowHandle<Root>,
+pub(crate) struct BoardWindow {
+    pub(crate) cx: VisualTestContext,
+    pub(crate) window: WindowHandle<Root>,
     replies: mpsc::UnboundedSender<Reply>,
-    requests: mpsc::UnboundedReceiver<Request>,
+    pub(crate) requests: mpsc::UnboundedReceiver<Request>,
     _directory: tempfile::TempDir,
 }
 
 impl BoardWindow {
-    fn open(snapshot: Snapshot, width: f32, cx: &mut TestAppContext) -> Self {
+    pub(crate) fn open(snapshot: Snapshot, width: f32, cx: &mut TestAppContext) -> Self {
         cx.update(|cx| {
             cx.set_global(Theme::dark());
-            cx.bind_keys(crate::input::key_bindings());
-            cx.bind_keys(crate::actions::key_bindings());
+            crate::keymap::Keymap::default().install(cx);
         });
         let (request, requests) = mpsc::unbounded_channel();
         let (replies, reply) = mpsc::unbounded_channel();

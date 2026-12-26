@@ -10,12 +10,13 @@ use aven_core::ids::TaskId;
 use chrono::NaiveDate;
 use gpui::{
     Action, Animation, AnimationExt, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollHandle, Stateful,
-    Subscription, Transformation, Window, div, point, prelude::*, radians, relative, svg,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollHandle, SharedString,
+    Stateful, Subscription, Transformation, Window, div, point, prelude::*, radians, relative, svg,
 };
 
 use crate::actions::RunToastAction;
-use crate::input::{Editor, EditorEvent, Mode};
+use crate::input::{Editor, EditorEvent, Mode, Undo};
+use crate::keymap::shown;
 use crate::kit::*;
 use crate::lazy_row::LazyRow;
 use crate::schedule::{CALENDAR_HEIGHT, Calendar};
@@ -101,11 +102,12 @@ impl Entry {
     }
 
     /// An entry that dispatches a command, so it does what its key does.
-    pub fn action(label: impl Into<String>, hint: &str, action: impl Action) -> Self {
+    pub fn action(label: impl Into<String>, action: impl Action, cx: &App) -> Self {
+        let keys = shown(&action, cx).unwrap_or_default();
         Self::new(label, move |_, window, cx| {
             window.dispatch_action(action.boxed_clone(), cx);
         })
-        .hint(hint)
+        .hint(keys)
     }
 
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
@@ -1154,7 +1156,7 @@ impl Root {
         let error = toast.tone == Tone::Error;
         // Undo leads when there is one; otherwise the action does.
         let undo = toast.undo.then(|| {
-            toast_button("toast-undo", "Undo", Some("u"), true, t).when(!leaving, |button| {
+            toast_button("toast-undo", "Undo", shown(&Undo, cx), true, t).when(!leaving, |button| {
                 button.on_click(cx.listener(|this, _, _, cx| {
                     this.session.run_toast_undo();
                     cx.notify();
@@ -1165,7 +1167,7 @@ impl Root {
             toast_button(
                 "toast-action",
                 action.label(),
-                Some(by_platform!("⌘↩", "Ctrl+↩")),
+                shown(&RunToastAction, cx),
                 !toast.undo,
                 t,
             )
@@ -1423,7 +1425,7 @@ fn toast_content(toast: &crate::toast::Toast, t: &Theme) -> (Div, Option<Div>) {
 fn toast_button(
     id: &'static str,
     label: &'static str,
-    key: Option<&'static str>,
+    key: Option<SharedString>,
     main: bool,
     t: &Theme,
 ) -> Stateful<Div> {

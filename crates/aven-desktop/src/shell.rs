@@ -12,10 +12,10 @@ use aven_core::ids::TaskId;
 use aven_host::store::TaskQuery;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle,
-    Focusable, FontFeatures, FontWeight, KeyContext, ListAlignment, ListOffset, ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, Stateful,
-    Subscription, Task, Window, WindowBounds, canvas, div, ease_in_out, linear_color_stop,
-    linear_gradient, list, point, prelude::*, relative, svg,
+    Focusable, FontFeatures, FontWeight, KeyContext, Keystroke, ListAlignment, ListOffset,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle,
+    Stateful, Subscription, Task, Window, WindowBounds, canvas, div, ease_in_out,
+    linear_color_stop, linear_gradient, list, point, prelude::*, relative, svg,
 };
 
 use crate::actions::*;
@@ -33,6 +33,7 @@ use crate::draft::Draft;
 use crate::images::Previews;
 use crate::input::{Editor, EditorEvent, Mode};
 use crate::intro::Playback;
+use crate::keymap::{self, Keymap, shown};
 use crate::kit::*;
 use crate::lazy_row::LazyRow;
 use crate::ledger::{LEDGER_BURST_HEIGHT, LEDGER_DAY_HEIGHT, LEDGER_ROW_HEIGHT};
@@ -450,7 +451,7 @@ pub struct Root {
     pub(crate) body: Entity<Editor>,
     pub(crate) body_edit: Option<BodyEdit>,
     /// The keys of a chord under way, for the hint bar.
-    chord: Option<String>,
+    chord: Option<Vec<Keystroke>>,
     more_views: bool,
     pub(crate) anchors: Anchors,
     last_offset: Pixels,
@@ -1251,10 +1252,7 @@ impl Root {
     }
 
     fn show_chord(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pending = window.pending_input_keystrokes();
-        let keys = pending
-            .and_then(|keys| keys.first())
-            .map(|key| key.key.clone());
+        let keys = window.pending_input_keystrokes().map(<[_]>::to_vec);
         if keys.is_some() {
             self.chord = keys;
             cx.notify();
@@ -1984,7 +1982,10 @@ impl Root {
                 div()
                     .id(("row-priority", row))
                     .flex_none()
-                    .hint(priority_hint(data.priority, selected))
+                    .hint(priority_hint(
+                        data.priority,
+                        shown(&ChangePriority, cx).filter(|_| selected),
+                    ))
                     .child(self.task_priority(
                         &id,
                         data.priority,
@@ -1997,7 +1998,10 @@ impl Root {
                     .id(("glyph", row))
                     .role(Role::CheckBox)
                     .aria_label("Toggle done")
-                    .hint(status_hint(data.status, selected))
+                    .hint(status_hint(
+                        data.status,
+                        shown(&MarkDone, cx).filter(|_| selected),
+                    ))
                     .flex_none()
                     .size(px(14.))
                     .rounded_full()
@@ -2051,7 +2055,7 @@ impl Root {
         }
         body = body.child(header("Views"));
         let view_item = |ix: usize, cx: &mut Context<Self>| {
-            let (query, name, icon_path, keys, about) = VIEWS[ix];
+            let (query, name, icon_path, about) = VIEWS[ix];
             let on = query == snapshot.view.query;
             let key = count_key(query);
             let count = snapshot
@@ -2063,7 +2067,7 @@ impl Root {
             nav_item(("view", ix), &t)
                 .hint(
                     Hint::new(name)
-                        .keys(keys)
+                        .keys(shown(&ShowView(query), cx))
                         .when(!about.is_empty(), |hint| hint.sub(about))
                         .beside(),
                 )
@@ -2112,7 +2116,11 @@ impl Root {
         let scoped = snapshot.view.project.clone();
         body = body.child(header("Projects")).child(
             nav_item("all-projects", &t)
-                .hint(Hint::new("All projects").keys("g a").beside())
+                .hint(
+                    Hint::new("All projects")
+                        .keys(shown(&AllProjects, cx))
+                        .beside(),
+                )
                 .when(scoped.is_none(), |item| {
                     item.text_color(t.ink).font_weight(FontWeight::MEDIUM)
                 })
@@ -2182,7 +2190,7 @@ impl Root {
                         nav_item("settings", &t)
                             .role(Role::Button)
                             .aria_label("Settings")
-                            .hint(Hint::new("Settings").keys(by_platform!("⌘,", "Ctrl+,")))
+                            .hint(Hint::new("Settings").keys(shown(&OpenSettings, cx)))
                             .w_auto()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_settings(&OpenSettings, window, cx);
@@ -2227,7 +2235,7 @@ impl Root {
                         } else {
                             "Show sidebar"
                         })
-                        .keys("g b"),
+                        .keys(shown(&ToggleSidebar, cx)),
                     )
                     .size(px(26.))
                     .rounded(px(RADIUS_CONTROL))
@@ -2272,7 +2280,7 @@ impl Root {
             VIEWS
                 .iter()
                 .find(|entry| entry.0 == query)
-                .map_or("", |entry| entry.4)
+                .map_or("", |entry| entry.3)
         };
         let scope_name = view
             .project
@@ -2327,7 +2335,10 @@ impl Root {
                                     .relative()
                                     .role(Role::Button)
                                     .aria_label("Switch workspace")
-                                    .hint(Hint::new("Switch workspace").keys("g w"))
+                                    .hint(
+                                        Hint::new("Switch workspace")
+                                            .keys(shown(&PickWorkspace, cx)),
+                                    )
                                     .text_color(t.muted)
                                     .hover(|style| style.text_color(t.ink))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -2346,7 +2357,10 @@ impl Root {
                                     .relative()
                                     .role(Role::Button)
                                     .aria_label("Choose project scope")
-                                    .hint(Hint::new("Choose project scope").keys("g p"))
+                                    .hint(
+                                        Hint::new("Choose project scope")
+                                            .keys(shown(&PickProject, cx)),
+                                    )
                                     .text_color(t.muted)
                                     .hover(|style| style.text_color(t.ink))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -2405,9 +2419,9 @@ impl Root {
                     .child("Search")
                     .map(|search| {
                         if hints {
-                            search.child(small(Text::Secondary).text_color(t.faint).child("/"))
+                            search.children(shown(&OpenSearch, cx).map(|keys| kbd(keys, t.faint)))
                         } else {
-                            search.hint(Hint::new("Search").keys("/"))
+                            search.hint(Hint::new("Search").keys(shown(&OpenSearch, cx)))
                         }
                     }),
             )
@@ -2417,8 +2431,8 @@ impl Root {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_palette(&OpenPalette, window, cx)
                     }))
-                    .hint(Hint::new("Command palette").keys(":"))
-                    .child(by_platform!("⌘K", "Ctrl+K")),
+                    .hint(Hint::new("Command palette"))
+                    .child(shown(&OpenPalette, cx).unwrap_or("Commands".into())),
             )
             .child(
                 bare_btn("new-task", "New task", &t)
@@ -2443,15 +2457,15 @@ impl Root {
                     .on_click(cx.listener(|this, _, window, cx| this.open_composer(window, cx)))
                     .child("New task")
                     .when(!hints, |button| {
-                        button.hint(Hint::new("New task").keys("a"))
+                        button.hint(Hint::new("New task").keys(shown(&NewTask, cx)))
                     })
                     .when(hints, |button| {
-                        button.child(
+                        button.children(shown(&NewTask, cx).map(|keys| {
                             small(Text::Secondary)
                                 .opacity(0.7)
                                 .font_weight(FontWeight::NORMAL)
-                                .child("a"),
-                        )
+                                .child(keys)
+                        }))
                     }),
             )
     }
@@ -2532,13 +2546,14 @@ impl Root {
         .when(expanded, |top| {
             top.child(
                 line_btn("collapse", format!("← {name}"), t)
-                    .hint(Hint::new("Back to the list").keys("esc"))
+                    .hint(Hint::new("Back to the list").keys(shown(&Back, cx)))
                     .on_click(cx.listener(|this, _, window, cx| this.collapse(window, cx))),
             )
         })
         .when(!expanded && !reviewing && filterable, |top| {
             top.child(
                 btn("filter", "Filter", t)
+                    .hint(Hint::new("Filter tasks").keys(shown(&PickFilter, cx)))
                     .relative()
                     .child(anchor_probe("filter", &self.anchors))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -2550,7 +2565,7 @@ impl Root {
         .when(!expanded && orderable, |top| {
             top.child(
                 btn("order", "Order", t)
-                    .hint(Hint::new("Change order").keys("o"))
+                    .hint(Hint::new("Change order").keys(shown(&PickOrder, cx)))
                     .relative()
                     .child(anchor_probe("order", &self.anchors))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -2562,7 +2577,7 @@ impl Root {
         .when(!expanded && groupable, |top| {
             top.child(
                 btn("group", "Group", t)
-                    .hint(Hint::new("Change grouping").keys("v g"))
+                    .hint(Hint::new("Change grouping").keys(shown(&PickGroup, cx)))
                     .relative()
                     .child(anchor_probe("group", &self.anchors))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -2581,7 +2596,7 @@ impl Root {
                         } else {
                             "Show as columns"
                         })
-                        .keys("v l"),
+                        .keys(shown(&ToggleLayout, cx)),
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_layout(&ToggleLayout, window, cx);
@@ -2600,7 +2615,7 @@ impl Root {
                             } else {
                                 "Show details"
                             })
-                            .keys("g d"),
+                            .keys(shown(&ToggleDetails, cx)),
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_details(&ToggleDetails, window, cx)
@@ -2759,10 +2774,13 @@ impl Root {
         strips
     }
 
-    /// What can follow the first key of a chord.
+    /// What can follow the keys typed so far.
     fn render_chord(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let key = self.chord.as_ref()?;
-        let (_, keys) = CHORDS.iter().find(|(first, _)| *first == key)?;
+        let typed = self.chord.as_ref()?;
+        let keys = cx.global::<Keymap>().continuations(typed);
+        if keys.is_empty() {
+            return None;
+        }
         let t = theme(cx);
         let mut bar = div()
             .id("chord")
@@ -2778,14 +2796,19 @@ impl Root {
             .shadow(t.menu_shadow())
             .text(Text::Secondary)
             .text_color(t.body)
-            .child(div().font_family(MONO).text_color(t.ink).child(key.clone()));
-        for (next, name) in keys.iter() {
+            .child(
+                div()
+                    .font_family(MONO)
+                    .text_color(t.ink)
+                    .child(keymap::label(typed)),
+            );
+        for (next, name) in keys {
             bar = bar.child(
                 div()
                     .flex()
                     .gap(px(5.))
-                    .child(div().font_family(MONO).text_color(t.accent).child(*next))
-                    .child(*name),
+                    .child(div().font_family(MONO).text_color(t.accent).child(next))
+                    .child(name),
             );
         }
         Some(
@@ -3237,6 +3260,12 @@ impl Root {
         .when(unblocked && settings_closed && has_task, |el| {
             el.on_action(cx.listener(Self::change_priority))
                 .on_action(cx.listener(Self::edit_availability))
+                .on_action(cx.listener(|this, _: &ReviewPriority, window, cx| {
+                    this.change_priority(&ChangePriority, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &ReviewDefer, window, cx| {
+                    this.edit_availability(&EditAvailability, window, cx);
+                }))
         })
         .on_action(cx.listener(Self::minimize))
         .on_action(cx.listener(Self::zoom))
@@ -3280,7 +3309,7 @@ impl Root {
             .hint(
                 Hint::new(label.clone())
                     .sub("Sync now")
-                    .sub_keys(by_platform!("⇧S", "Shift+S")),
+                    .sub_keys(shown(&SyncNow, cx)),
             )
             .min_w_0()
             .h(px(28.))
@@ -3568,6 +3597,11 @@ impl Root {
             .when_some(menu, |root, menu| root.child(menu))
             .when_some(display, |root, display| root.child(display))
             .when_some(toast, |root, toast| root.child(toast))
+            .on_key_down(|event, _, cx| {
+                if keymap::stops_at_window(&event.keystroke, cx) {
+                    cx.stop_propagation();
+                }
+            })
             .map(|root| crate::tooltip::host(root, window, cx, &t))
             .into_any_element()
     }
@@ -3671,7 +3705,10 @@ mod tests {
 
     /// A window listing `count` tasks, with nothing behind it.
     fn window(cx: &mut TestAppContext, count: usize) -> (Entity<Root>, &mut VisualTestContext) {
-        cx.update(|cx| cx.set_global(Theme::dark()));
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            Keymap::default().install(cx);
+        });
         let snapshot = Snapshot {
             tasks: (0..count).map(task).collect(),
             groups: vec![Group {

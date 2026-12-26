@@ -59,9 +59,9 @@ impl Hint {
         }
     }
 
-    /// The shortcut, as typed: chord steps separated by spaces, like `g d`.
-    pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
-        self.keys = Some(keys.into());
+    /// The shortcut, if there is one: chord steps separated by spaces, like `g d`.
+    pub fn keys(mut self, keys: impl Into<Option<SharedString>>) -> Self {
+        self.keys = keys.into();
         self
     }
 
@@ -72,8 +72,8 @@ impl Hint {
     }
 
     /// The shortcut for the second line's action.
-    pub fn sub_keys(mut self, keys: impl Into<SharedString>) -> Self {
-        self.sub_keys = Some(keys.into());
+    pub fn sub_keys(mut self, keys: impl Into<Option<SharedString>>) -> Self {
+        self.sub_keys = keys.into();
         self
     }
 
@@ -109,23 +109,22 @@ impl Hint {
     }
 }
 
-/// A status glyph that marks its task done when clicked.
-pub fn status_hint(status: TaskStatus, selected: bool) -> Hint {
+/// A status glyph that marks its task done when clicked. `keys` do the same.
+pub fn status_hint(status: TaskStatus, keys: Option<SharedString>) -> Hint {
     let hint = Hint::new(status_name(status));
     if status.is_terminal() {
         hint.sub("Click to reopen")
     } else {
-        hint.sub("Click to mark done")
-            .when(selected, |hint| hint.keys("d"))
+        hint.sub("Click to mark done").keys(keys)
     }
 }
 
-pub fn priority_hint(priority: TaskPriority, selected: bool) -> Hint {
+pub fn priority_hint(priority: TaskPriority, keys: Option<SharedString>) -> Hint {
     let label = match priority {
         TaskPriority::None => "No priority".to_string(),
         priority => format!("{} priority", priority_name(priority)),
     };
-    Hint::new(label).when(selected, |hint| hint.keys("!"))
+    Hint::new(label).keys(keys)
 }
 
 pub fn epic_hint(closed: bool) -> Hint {

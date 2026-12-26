@@ -19,6 +19,7 @@ use gpui_platform::application;
 use crate::adapter::ThemePref;
 use crate::adapter::{self, Launch, Prefs, SavedWindow, WindowMode};
 use crate::assets::{Assets, load_fonts};
+use crate::keymap::Keymap;
 use crate::platform::enclosing_bundle;
 use crate::session::Session;
 #[cfg(target_os = "macos")]
@@ -29,7 +30,7 @@ use crate::theme::Theme;
 use crate::theme::theme;
 use crate::toast::Toast;
 use crate::updates::Updates;
-use crate::{actions, input, launcher, platform};
+use crate::{actions, launcher, platform};
 
 /// How long an outside quit leaves the store to finish queued writes.
 const STORE_GRACE: Duration = Duration::from_millis(150);
@@ -364,10 +365,8 @@ fn prepare_app(cx: &mut App) {
     load_fonts(cx);
     crate::startup::mark("fonts-ready");
     cx.set_global(Theme::dark());
-    cx.bind_keys(input::key_bindings());
-    cx.bind_keys(actions::key_bindings());
     register_actions(cx);
-    cx.set_menus(actions::menus());
+    Keymap::default().install(cx);
     follow_notifications(cx);
 }
 

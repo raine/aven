@@ -45,6 +45,7 @@ pub mod hotkey;
 mod images;
 mod input;
 pub mod intro;
+mod keymap;
 mod kit;
 pub mod launch;
 mod launcher;

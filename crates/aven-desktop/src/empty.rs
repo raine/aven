@@ -5,11 +5,15 @@ use std::time::Duration;
 
 use aven_core::query::RecurrenceSeriesLifecycleFilter as Lifecycle;
 use aven_host::store::TaskQuery;
-use gpui::{Animation, AnimationExt, AnyElement, Context, FontWeight, div, img, prelude::*};
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, Context, FontWeight, SharedString, div, img,
+    prelude::*,
+};
 
 use crate::actions::*;
 use crate::adapter::{Snapshot, SyncPhase};
 use crate::commands::view_name;
+use crate::keymap::shown_named;
 use crate::kit::*;
 use crate::shell::Root;
 use crate::theme::{Theme, theme};
@@ -34,6 +38,7 @@ enum Act {
 struct Button {
     act: Act,
     label: String,
+    /// The command whose key it shows.
     keys: Option<&'static str>,
     /// The tasks waiting in the view the button opens.
     count: Option<i64>,
@@ -64,7 +69,7 @@ impl Button {
     }
 }
 
-/// A supporting line that may name a shortcut in the middle.
+/// A supporting line that may show a command's key in the middle.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Line {
     text: String,
@@ -155,7 +160,7 @@ fn describe(snapshot: &Snapshot) -> Empty {
             title: format!("No results for “{text}”"),
             line: format!("Searched {place}. Try fewer or different words."),
             buttons: vec![
-                Button::fill(Act::Search, "Refine search", Some("/")),
+                Button::fill(Act::Search, "Refine search", Some("search")),
                 Button::line(Act::View(TaskQuery::Queue), "Back to Queue"),
             ],
         };
@@ -168,7 +173,7 @@ fn describe(snapshot: &Snapshot) -> Empty {
             buttons: vec![Button::fill(
                 Act::ClearFilters,
                 "Clear filters",
-                Some("f c"),
+                Some("filter-clear"),
             )],
         };
     }
@@ -179,7 +184,7 @@ fn describe(snapshot: &Snapshot) -> Empty {
     );
     if blank && !history {
         let place = scope.clone().unwrap_or(snapshot.workspace.clone());
-        let mut buttons = vec![Button::fill(Act::NewTask, "New task", Some("a"))];
+        let mut buttons = vec![Button::fill(Act::NewTask, "New task", Some("add-task"))];
         if scope.is_none() && snapshot.sync.phase == SyncPhase::Local {
             buttons.push(Button::line(Act::OpenSync, "Sync from another device"));
         }
@@ -255,7 +260,11 @@ fn describe(snapshot: &Snapshot) -> Empty {
         }
         TaskQuery::Upcoming => quiet(
             "Nothing deferred",
-            Line::keys("Defer a task with", "e a", "to hide it until it’s needed."),
+            Line::keys(
+                "Defer a task with",
+                "edit-availability",
+                "to hide it until it’s needed.",
+            ),
             vec![go(TaskQuery::Queue)],
         ),
         TaskQuery::Epics => {
@@ -304,17 +313,17 @@ fn describe(snapshot: &Snapshot) -> Empty {
         ),
         TaskQuery::Backlog => quiet(
             "Backlog is empty",
-            Line::keys("Park a task for later with", "t b", "."),
+            Line::keys("Park a task for later with", "status-backlog", "."),
             vec![go(TaskQuery::Inbox), go(TaskQuery::Todo)],
         ),
         TaskQuery::Todo => quiet(
             "Nothing in Todo",
-            Line::keys("Commit to a task with", "t t", "."),
+            Line::keys("Commit to a task with", "status-todo", "."),
             vec![go(TaskQuery::Backlog), go(TaskQuery::Ready)],
         ),
         TaskQuery::Active => quiet(
             "Nothing in progress",
-            Line::keys("Start a task with", "t a", "."),
+            Line::keys("Start a task with", "status-active", "."),
             vec![go(TaskQuery::Todo), go(TaskQuery::Ready)],
         ),
         TaskQuery::RecentActions => quiet(
@@ -359,7 +368,7 @@ fn stat_label(query: TaskQuery) -> &'static str {
 }
 
 /// A shortcut set into running text.
-fn keycap(keys: &'static str, t: &Theme) -> impl IntoElement + use<> {
+fn keycap(keys: SharedString, t: &Theme) -> impl IntoElement + use<> {
     div()
         .flex_none()
         .px(px(4.))
@@ -371,8 +380,9 @@ fn keycap(keys: &'static str, t: &Theme) -> impl IntoElement + use<> {
         .child(keys)
 }
 
-/// The line, with its shortcut as a key cap. Punctuation stays on the cap.
-fn line_element(line: Line, t: &Theme) -> impl IntoElement + use<> {
+/// The line, with its shortcut as a key cap. Punctuation stays on the cap. A
+/// line about a command with no key says nothing.
+fn line_element(line: Line, t: &Theme, cx: &App) -> impl IntoElement + use<> {
     let row = div()
         .max_w(px(300.))
         .text_center()
@@ -380,11 +390,14 @@ fn line_element(line: Line, t: &Theme) -> impl IntoElement + use<> {
         .flex_wrap()
         .justify_center()
         .items_center()
-        .gap(px(4.))
-        .child(line.text);
-    let Some((keys, tail)) = line.keys else {
+        .gap(px(4.));
+    let Some((command, tail)) = line.keys else {
+        return row.child(line.text);
+    };
+    let Some(keys) = shown_named(command, cx) else {
         return row;
     };
+    let row = row.child(line.text);
     let cap = div().flex().items_center().child(keycap(keys, t));
     if tail.starts_with(char::is_alphanumeric) {
         row.child(cap).child(tail)
@@ -477,7 +490,7 @@ impl Root {
                             .text_color(t.ink)
                             .child(title),
                     )
-                    .child(div().mt(px(5.)).child(line_element(line, &t)))
+                    .child(div().mt(px(5.)).child(line_element(line, &t, cx)))
                     .when(!actions.is_empty(), |body| {
                         body.child(div().mt(px(16.)).child(buttons(actions, cx)))
                     })
@@ -501,6 +514,7 @@ impl Root {
                     .child(div().mt(px(5.)).child(line_element(
                         Line::plain("Every view fills in once you add a task."),
                         &t,
+                        cx,
                     )))
                     .child(div().mt(px(16.)).child(buttons(actions, cx)));
                 self.empty_enter(query, body)
@@ -529,7 +543,7 @@ impl Root {
                                 .child(title),
                         )
                         .when(!line.text.is_empty(), |empty| {
-                            empty.child(div().mt(px(3.)).child(line_element(line, &t)))
+                            empty.child(div().mt(px(3.)).child(line_element(line, &t, cx)))
                         })
                         .when(!actions.is_empty(), |empty| {
                             empty.child(div().mt(px(12.)).child(buttons(actions, cx)))
@@ -625,7 +639,10 @@ impl Root {
         base.when_some(button.count, |base, count| {
             base.child(div().text_color(t.faint).child(count.to_string()))
         })
-        .when_some(button.keys, |base, text| base.child(kbd(text, keys)))
+        .when_some(
+            button.keys.and_then(|command| shown_named(command, cx)),
+            |base, text| base.child(kbd(text, keys)),
+        )
         .on_click(cx.listener(move |this, _, window, cx| match act {
             Act::NewTask => this.open_composer(window, cx),
             Act::NewEpic => this.new_epic(&NewEpic, window, cx),

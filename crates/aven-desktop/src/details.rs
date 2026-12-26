@@ -12,6 +12,7 @@ use crate::actions::*;
 use crate::adapter::{Command, Detail, Link, TaskRow};
 use crate::images::pasted_image;
 use crate::input::{Editor, EditorEvent};
+use crate::keymap::shown;
 use crate::kit::*;
 use crate::schedule::DateField;
 use crate::shell::{BodyEdit, Root};
@@ -107,7 +108,7 @@ impl Root {
             .flex_wrap()
             .child(
                 self.prop("status", "Status", t)
-                    .hint(Hint::new("Change status").keys("s"))
+                    .hint(Hint::new("Change status").keys(shown(&ChangeStatus, cx)))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.change_status(&ChangeStatus, window, cx)
                     }))
@@ -120,7 +121,7 @@ impl Root {
             )
             .child(
                 self.prop("priority", "Priority", t)
-                    .hint(Hint::new("Change priority").keys("!"))
+                    .hint(Hint::new("Change priority").keys(shown(&ChangePriority, cx)))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.change_priority(&ChangePriority, window, cx)
                     }))
@@ -138,7 +139,7 @@ impl Root {
             )
             .child(
                 self.prop("available", "Available", t)
-                    .hint(Hint::new("Change availability").keys("e a"))
+                    .hint(Hint::new("Change availability").keys(shown(&EditAvailability, cx)))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_date_menu(DateField::Available, window, cx);
                     }))
@@ -147,7 +148,7 @@ impl Root {
             )
             .child(
                 self.prop("due", "Due", t)
-                    .hint(Hint::new("Change due date").keys("e u"))
+                    .hint(Hint::new("Change due date").keys(shown(&EditDue, cx)))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_date_menu(DateField::Due, window, cx);
                     }))
@@ -160,7 +161,7 @@ impl Root {
             )
             .child(
                 self.prop("project", "Project", t)
-                    .hint(Hint::new("Move to project").keys("e j"))
+                    .hint(Hint::new("Move to project").keys(shown(&ChangeProject, cx)))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.change_project(&ChangeProject, window, cx)
                     }))
@@ -173,7 +174,7 @@ impl Root {
             )
             .child(
                 self.prop("labels", "Labels", t)
-                    .hint(Hint::new("Edit labels").keys("e l"))
+                    .hint(Hint::new("Edit labels").keys(shown(&EditLabels, cx)))
                     .on_click(
                         cx.listener(|this, _, window, cx| {
                             this.edit_labels(&EditLabels, window, cx)
@@ -729,7 +730,7 @@ impl Root {
             .when(start, |top| {
                 top.child(
                     btn("start", "Start", t)
-                        .hint(Hint::new("Start").keys("t a"))
+                        .hint(Hint::new("Start").keys(shown(&SetStatus(TaskStatus::Active), cx)))
                         .px(px(8.))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.session.set_status(&id, TaskStatus::Active);
@@ -740,7 +741,9 @@ impl Root {
             })
             .child(
                 btn("mark-done", done_label, t)
-                    .when(!done, |button| button.hint(Hint::new(done_label).keys("d")))
+                    .when(!done, |button| {
+                        button.hint(Hint::new(done_label).keys(shown(&MarkDone, cx)))
+                    })
                     .px(px(8.))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.mark_done(&MarkDone, window, cx)),
@@ -750,7 +753,7 @@ impl Root {
             .when(!expanded, |top| {
                 top.child(
                     btn("expand", "Expand", t)
-                        .hint(Hint::new("Expand").keys("↩"))
+                        .hint(Hint::new("Expand").keys(shown(&Expand, cx)))
                         .px(px(8.))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.expand(&Expand, window, cx);
@@ -844,7 +847,7 @@ impl Root {
                     .id("detail-ref")
                     .role(Role::Button)
                     .aria_label("Copy ref")
-                    .hint(Hint::new("Copy ref").keys("y r"))
+                    .hint(Hint::new("Copy ref").keys(shown(&CopyRef, cx)))
                     .cursor_pointer()
                     .on_click(
                         cx.listener(|this, _, window, cx| this.copy_ref(&CopyRef, window, cx)),

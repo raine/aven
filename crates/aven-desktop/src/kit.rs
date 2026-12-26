@@ -285,11 +285,11 @@ pub fn fill_btn(
 }
 
 /// A key shown inside a button.
-pub fn kbd(text: &'static str, color: Hsla) -> impl IntoElement + use<> {
+pub fn kbd<T: Into<SharedString>>(text: T, color: Hsla) -> impl IntoElement + use<T> {
     small(Text::Secondary)
         .text_color(color)
         .font_weight(gpui::FontWeight::NORMAL)
-        .child(text)
+        .child(text.into())
 }
 
 /// A button that sets its own hover colour.
