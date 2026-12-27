@@ -15,6 +15,7 @@
     "@astrojs/markdown-remark": "7.3.1",
     "@astrojs/starlight": "0.42.4",
     "astro": "7.3.5",
+    "remark-prompt": "^0.2.1",
     "sharp": "^0.34.5",
     "starlight-llms-txt": "^0.10.0"
   }

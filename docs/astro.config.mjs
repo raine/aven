@@ -2,6 +2,8 @@
 import { defineConfig } from 'astro/config';
 import { unified } from '@astrojs/markdown-remark';
 import starlight from '@astrojs/starlight';
+import remarkPrompt from 'remark-prompt';
+import promptAssets from 'remark-prompt/astro';
 import starlightLlmsTxt from 'starlight-llms-txt';
 import changelogPlatforms from './plugins/changelog-platforms.mjs';
 import changelogReleases from './plugins/changelog-releases.mjs';
@@ -10,13 +12,14 @@ import omitUnreleasedChangelog from './plugins/omit-unreleased-changelog.mjs';
 export default defineConfig({
   site: 'https://aventasks.dev',
   markdown: {
-    processor: unified({ remarkPlugins: [omitUnreleasedChangelog, changelogReleases, changelogPlatforms] }),
+    processor: unified({ remarkPlugins: [remarkPrompt, omitUnreleasedChangelog, changelogReleases, changelogPlatforms] }),
   },
   redirects: {
     '/workflows': '/getting-started/#next-steps',
     '/ai-completions': '/server-configuration/#ai-for-tell-aven',
   },
   integrations: [
+    promptAssets(),
     starlight({
       title: 'aven',
       description: 'A local-first task manager for power users and agents.',

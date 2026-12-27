@@ -53,7 +53,7 @@ A migration through aven's existing CLI is not transactional. It cannot preserve
 
 Copy this prompt into a coding agent that can access your Taskwarrior installation and run shell commands:
 
-```text
+```prompt title="Migrate my Taskwarrior tasks" open cursor
 Migrate my Taskwarrior tasks into aven.
 
 Safety constraints:
