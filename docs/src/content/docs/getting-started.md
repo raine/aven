@@ -143,6 +143,7 @@ as a device. See [the mobile apps](https://aventasks.dev/mobile/).
 
 - Read [Concepts](/concepts/) to learn the task model.
 - Read [Using the TUI](/tui/) for navigation, views, filters, and shortcuts.
+- Look up [Desktop shortcuts](/desktop-shortcuts/) for the keys in Aven Desktop.
 - Read [Organizing tasks](/organize-tasks/) to choose among projects, labels, epics,
   dependencies, and workspaces.
 - Read [Scheduling tasks](/schedule-tasks/) to defer work or set deadlines.

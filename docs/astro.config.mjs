@@ -140,6 +140,7 @@ export default defineConfig({
           label: 'Reference',
           items: [
             { label: 'Command reference', slug: 'command-reference' },
+            { label: 'Desktop shortcuts', slug: 'desktop-shortcuts' },
             { label: 'Configuration', slug: 'configuration' },
             { label: 'Server configuration', slug: 'server-configuration' },
             { label: 'Migration guide', slug: 'migration-guide' },
