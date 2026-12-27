@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "aven"
-version = "0.1.58"
+version = "0.1.59"
 dependencies = [
  "anyhow",
  "aven-ai-contract",
@@ -740,7 +740,7 @@ dependencies = [
 
 [[package]]
 name = "aven-core"
-version = "0.1.41"
+version = "0.1.42"
 dependencies = [
  "anyhow",
  "aven-core",
@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "aven-host"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "aven-core",

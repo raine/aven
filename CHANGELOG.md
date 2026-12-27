@@ -3,6 +3,22 @@ title: Changelog
 description: Release notes for aven.
 ---
 
+## v0.1.59 (2026-12-27)
+
+- New: Change the built-in keyboard shortcuts of the TUI with `tui.keys` and of Desktop with `desktop.keys` in `config.yaml`. For example, `g j: scope-project` adds a key and `g p: none` removes one. See [TUI keys](https://aventasks.dev/configuration/#tui-keys) and [Desktop keys](https://aventasks.dev/configuration/#desktop-keys). ([#61](https://github.com/raine/aven/issues/61))
+- New: Desktop has familiar shortcuts for common commands, such as `Cmd+F` to search, `Cmd+P` to switch projects, `Cmd+D` to mark a task done, and `Cmd+1` to `Cmd+9` to switch views. Use `Ctrl` on Linux. Existing keys still work.
+- UX: Desktop's command palette now includes filters, order, undo, and showing or hiding the sidebar and inspector.
+- UX: In Desktop's columns layout, moving the selection with the keyboard scrolls its card into view, and a swipe scrolls either a column or the board, not both.
+- Perf: Desktop is faster in large workspaces, especially when scrolling columns, opening task pickers and epics, and working with many marked tasks or long descriptions. It also refreshes less often in the background.
+- Perf: Desktop uses much less memory after showing or capturing images.
+- Fix: Sync no longer stops with `encrypted-tail-domain` after you attach an image to an existing task or edit its alt text in Desktop, or clear the available time of a recurring task. Devices that are already stuck recover once updated.
+- Fix: Attaching a large screenshot in Desktop no longer blocks the app while it is compressed. Desktop now follows [`local.image_optimization`](https://aventasks.dev/configuration/), which is off by default, so PNGs take more space unless you turn it on.
+- Fix: Selecting a task with a very long line in a code block no longer freezes Desktop.
+- Fix: Desktop task rows no longer overlap or leave gaps when the text size is Large or Small.
+- Fix: Slow trackpad swipes over Desktop's task list no longer get stuck.
+- Fix: Desktop can remove a blocker or related task when another linked task has the same title.
+- Fix: On macOS, `Cmd+Z` no longer undoes a task change behind an open Desktop dialog.
+
 ## v0.1.58 (2026-12-22)
 
 - New: Desktop quick capture lets you switch workspaces with `Tab` and `Shift+Tab`, or type `@project` to capture a task in another workspace without changing your default.
