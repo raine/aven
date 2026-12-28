@@ -6,24 +6,35 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
+# The App Store Connect API key comes from the environment. On a Mac with none
+# of its variables set, the notary profile chasm-notary in the login keychain,
+# shared with Chasm, is used instead. This makes it once:
+#   xcrun notarytool store-credentials chasm-notary \
+#     --key AuthKey_<ID>.p8 --key-id <ID> --issuer <ISSUER_ID>
+# --check only asks Apple whether it accepts the credentials.
 if [[ $# -lt 1 ]]; then
-  echo "usage: notarize-macos-release DMG | BINARY_OR_APP..." >&2
+  echo "usage: notarize-macos-release DMG | BINARY_OR_APP... | --check" >&2
   exit 2
 fi
 
-: "${ASC_KEY_ID:?missing App Store Connect API key ID}"
-: "${ASC_ISSUER_ID:?missing App Store Connect API issuer ID}"
-: "${ASC_KEY_P8:?missing App Store Connect API private key}"
+in_keychain=0
+if [[ ${GITHUB_ACTIONS:-} != true && -z ${ASC_KEY_ID:-}${ASC_ISSUER_ID:-}${ASC_KEY_P8:-} ]]; then
+  in_keychain=1
+else
+  : "${ASC_KEY_ID:?missing App Store Connect API key ID}"
+  : "${ASC_ISSUER_ID:?missing App Store Connect API issuer ID}"
+  : "${ASC_KEY_P8:?missing App Store Connect API private key}"
 
-if [[ ! $ASC_KEY_ID =~ ^[A-Z0-9]+$ ]]; then
-  echo "App Store Connect API key ID must be alphanumeric" >&2
-  exit 2
+  if [[ ! $ASC_KEY_ID =~ ^[A-Z0-9]+$ ]]; then
+    echo "App Store Connect API key ID must be alphanumeric" >&2
+    exit 2
+  fi
 fi
 
 # One submission covers every target. A disk image is submitted as is, so it
 # must be the only target; anything else is submitted as one zip.
 for target in "$@"; do
-  if [[ -d $target && $target == *.app ]]; then
+  if [[ $target == --check && $# -eq 1 ]] || [[ -d $target && $target == *.app ]]; then
     continue
   elif [[ -f $target && $target == *.dmg ]]; then
     if [[ $# -ne 1 ]]; then
@@ -39,9 +50,18 @@ done
 runner_temp=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
 work_dir=$(mktemp -d "$runner_temp/aven-notarization.XXXXXX")
 trap 'rm -rf "$work_dir"' EXIT
-key="$work_dir/AuthKey_$ASC_KEY_ID.p8"
-(umask 077 && printf '%s\n' "$ASC_KEY_P8" >"$key")
-credentials=(--key "$key" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+if [[ $in_keychain == 1 ]]; then
+  credentials=(--keychain-profile chasm-notary)
+else
+  key="$work_dir/AuthKey_$ASC_KEY_ID.p8"
+  (umask 077 && printf '%s\n' "$ASC_KEY_P8" >"$key")
+  credentials=(--key "$key" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+fi
+
+if [[ $1 == --check ]]; then
+  xcrun notarytool history "${credentials[@]}" >/dev/null
+  exit
+fi
 
 if [[ $# -eq 1 && $1 == *.dmg ]]; then
   submission=$1

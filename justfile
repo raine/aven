@@ -391,8 +391,16 @@ docs:
 
 # Binary releases go to GitHub; publish libraries separately (see RELEASING.md).
 _release bump *ARGS:
-    @cargo-release {{bump}} --skip-publish {{ARGS}}
+    @cargo-release {{bump}} --skip-publish --no-push {{ARGS}}
 
-# Release a new patch version
+# Commit and tag a new patch version locally; release-macos-build and release-publish follow
 release *ARGS:
     @just _release patch {{ARGS}}
+
+# Build, sign and notarize the macOS packages of a local release tag, upload them and name them in the tag
+release-macos-build tag *ARGS:
+    scripts/macos-release-build prepare "$@"
+
+# Push a release tag and its commit, which starts the release workflow
+release-publish tag:
+    scripts/macos-release-build publish "$1"

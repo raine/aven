@@ -1,0 +1,359 @@
+#!/usr/bin/env bash
+# Makes the macOS packages of a release, on a Mac or a runner; see usage below.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/macos-release-build prepare TAG [--no-upload]
+       scripts/macos-release-build publish TAG
+       scripts/macos-release-build compile ARTIFACT DIR
+       scripts/macos-release-build pack ARTIFACT WORK
+       scripts/macos-release-build pinned
+       scripts/macos-release-build fetch SHA256 DIR
+
+prepare builds, signs, notarizes and checks every macOS package of TAG on this
+Mac, so that release.yml needs no macOS runner. The tag must exist locally and
+not on GitHub. It uploads the packages to the `macos-builds` prerelease and
+makes the tag again, at the same commit, with their SHA-256 in its message. It
+builds from a temporary checkout of the tag, so other work can go on in this
+one. With --no-upload it stops before the upload and leaves the tag alone. The
+certificate and notary credentials come from the login keychain; see
+scripts/sign-macos-release and scripts/notarize-macos-release.
+
+publish pushes TAG, and its commit as main, to GitHub, which starts release.yml.
+
+The other commands are the steps that prepare and release.yml share:
+
+  compile ARTIFACT DIR  build ARTIFACT and put its unsigned `aven` in DIR
+  pack ARTIFACT WORK    package the signed and notarized files in WORK into
+                        WORK/dist with checksums, and check them as users get
+                        them
+  pinned                write to GITHUB_OUTPUT (or print, without it) `pinned`,
+                        the checksum in GITHUB_REF's tag, empty if it has none
+  fetch SHA256 DIR      download the packages with that checksum, check them and
+                        unpack them into the new directory DIR
+USAGE
+}
+
+die() {
+  echo "macos-release-build: $*" >&2
+  exit 1
+}
+
+artifacts=(aven-darwin-arm64 aven-darwin-amd64 aven-desktop-darwin-arm64 aven-desktop-darwin-amd64)
+
+# The GitHub release that holds the packages. Not a v* tag, which would start
+# release.yml.
+store=macos-builds
+trailer=macos-build-sha256
+
+# Sets `target`, `architecture`, `channel` and `dmg` for an artifact.
+describe() {
+  case $1 in
+    *-darwin-arm64) target=aarch64-apple-darwin architecture=arm64 ;;
+    *-darwin-amd64) target=x86_64-apple-darwin architecture=x86_64 ;;
+    *) die "not a macOS artifact: $1" ;;
+  esac
+  case $1 in
+    aven-desktop-*) channel=desktop dmg="Aven-${1##*-}" ;;
+    *) channel=terminal dmg='' ;;
+  esac
+}
+
+compile() {
+  local out=$2 target architecture channel dmg
+  describe "$1"
+  local args=(--release --locked --target "$target")
+  # One codegen unit shrinks shipped binaries by about a quarter at the cost of
+  # slower compilation; local release builds keep Cargo's default.
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+  if [[ $channel == desktop ]]; then
+    # Aven Desktop requires macOS 13; terminal-only keeps the default.
+    export MACOSX_DEPLOYMENT_TARGET=13.0
+    args+=(--features desktop)
+  fi
+  cargo build "${args[@]}"
+  mkdir -p "$out"
+  cp "${CARGO_TARGET_DIR:-target}/$target/release/aven" "$out/aven"
+}
+
+# Gatekeeper accepts TARGET as notarized.
+assess() {
+  local log
+  log=$(spctl --assess "$@" 2>&1) || die "Gatekeeper rejects it: $log"
+  echo "$log"
+  grep -qx 'source=Notarized Developer ID' <<<"$log" || die "not a notarized Developer ID signature"
+}
+
+pack() {
+  local artifact=$1 target architecture channel dmg archive entries package_dir
+  describe "$artifact"
+  cd "$2"
+  mkdir dist
+  # Desktop ships only the bundle; terminal-only also ships the bare binary.
+  if [[ $channel == terminal ]]; then
+    "$scripts/package-macos-binary" unsigned/aven "dist/$artifact.tar.gz"
+  else
+    mv "dmg/$dmg.dmg" dist/
+  fi
+  tar --no-mac-metadata -C unsigned-app -czf "dist/$artifact-app.tar.gz" Aven.app
+  (
+    cd dist
+    for archive in *; do
+      shasum -a 256 "$archive" >"${archive%%.*}.sha256"
+    done
+    shasum -a 256 -c ./*.sha256
+    ls -l
+  )
+
+  if [[ $channel == terminal ]]; then
+    # `aven update` in every installed version refuses larger archives.
+    for archive in dist/*.tar.gz; do
+      (($(stat -f %z "$archive") <= 64 * 1024 * 1024)) || die "$archive exceeds the 64 MiB update limit"
+    done
+
+    package_dir="package-$artifact"
+    mkdir "$package_dir"
+    # macOS tar hides AppleDouble ._ entries when listing; the updater does not.
+    entries=$(python3 -I -c 'import sys, tarfile
+for m in tarfile.open(sys.argv[1]):
+    print("file" if m.isreg() else "other", m.name)' "dist/$artifact.tar.gz")
+    [[ $entries == "file aven" ]] || die "bare archive must contain only aven"
+    tar -xzf "dist/$artifact.tar.gz" -C "$package_dir"
+    cmp unsigned/aven "$package_dir/aven"
+    "$scripts/verify-macos-release" "$package_dir/aven" "$architecture"
+    "$scripts/test-verify-macos-release" "$package_dir/aven"
+    "$package_dir/aven" --help </dev/null >/dev/null
+  fi
+
+  package_dir="package-$artifact-app"
+  mkdir "$package_dir"
+  if tar -tzf "dist/$artifact-app.tar.gz" | grep -v '^Aven\.app/'; then
+    die "app archive contains entries outside Aven.app/"
+  fi
+  tar -xzf "dist/$artifact-app.tar.gz" -C "$package_dir"
+  diff -r unsigned-app/Aven.app "$package_dir/Aven.app"
+  "$scripts/verify-macos-release" "$package_dir/Aven.app" "$architecture"
+  "$scripts/test-verify-macos-release" "$package_dir/Aven.app"
+  "$scripts/stapler" validate "$package_dir/Aven.app"
+  assess --type execute --verbose=4 "$package_dir/Aven.app"
+  ln -s "$PWD/$package_dir/Aven.app/Contents/MacOS/aven" "$package_dir/aven"
+  "$package_dir/aven" --help </dev/null >/dev/null
+
+  if [[ $channel == desktop ]]; then
+    "$scripts/test-verify-macos-release" "dist/$dmg.dmg"
+    "$scripts/stapler" validate "dist/$dmg.dmg"
+    assess --type open --context context:primary-signature --verbose=4 "dist/$dmg.dmg"
+    "$scripts/check-macos-dmg" "dist/$dmg.dmg" unsigned-app/Aven.app
+  fi
+}
+
+# The checksum in a tag's message, or nothing.
+checksum_in() {
+  local found
+  found=$(git for-each-ref --format='%(contents)' "refs/tags/$1" | sed -n "s/^$trailer: //p")
+  [[ -z $found || $found =~ ^[0-9a-f]{64}$ ]] || die "tag $1 has a malformed $trailer: $found"
+  echo "$found"
+}
+
+check_unpushed() {
+  local remote
+  remote=$(git ls-remote origin "refs/tags/$1") || die "can't read origin's tags"
+  [[ -z $remote ]] || die "tag $1 is already on origin"
+}
+
+tag_commit() {
+  [[ $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-.+)?$ ]] || die "not a release tag: $1"
+  git rev-parse -q --verify "refs/tags/$1^{commit}" || die "there is no local tag $1"
+}
+
+# Everything release.yml's sign-macos job does to one compiled artifact.
+finish() {
+  local artifact=$1 work=$2 version=$3 target architecture channel dmg
+  describe "$artifact"
+  cd "$work"
+  mkdir unsigned-app
+  "$scripts/assemble-macos-app" unsigned/aven "$version" unsigned-app "$channel"
+  if [[ $channel == terminal ]]; then
+    "$scripts/sign-macos-release" unsigned/aven unsigned-app/Aven.app
+    "$scripts/notarize-macos-release" unsigned/aven unsigned-app/Aven.app
+  else
+    "$scripts/sign-macos-release" unsigned-app/Aven.app
+    "$scripts/notarize-macos-release" unsigned-app/Aven.app
+    mkdir dmg
+    "$scripts/create-macos-dmg" unsigned-app/Aven.app "dmg/$dmg.dmg"
+    "$scripts/sign-macos-release" "dmg/$dmg.dmg"
+    "$scripts/notarize-macos-release" "dmg/$dmg.dmg"
+  fi
+  pack "$artifact" "$work"
+  [[ $("$work/package-$artifact-app/aven" --version </dev/null) == "aven $version" ]] ||
+    die "$artifact doesn't report version $version"
+}
+
+# Waits for each NAME=PID and fails if any failed, after showing its log.
+wait_for() {
+  local job failed=0
+  for job in "$@"; do
+    if wait "${job#*=}"; then
+      echo "ok: ${job%%=*}"
+    else
+      echo "FAILED: ${job%%=*}, from $work/${job%%=*}.log:" >&2
+      tail -n 30 "$work/${job%%=*}.log" >&2
+      failed=1
+    fi
+  done
+  [[ $failed == 0 ]] || die "stopped; the files are in $work"
+}
+
+prepare() {
+  local tag=$1 upload=$2 commit version toolchain cargo_dir artifact arch sum asset jobs
+  [[ $(uname -sm) == "Darwin arm64" ]] || die "needs a Mac with Apple silicon"
+  commit=$(tag_commit "$tag")
+  if [[ $upload == 1 ]]; then
+    check_unpushed "$tag"
+    gh auth status --active >/dev/null || die "gh isn't signed in"
+  fi
+  # Before the build, which takes minutes.
+  "$scripts/sign-macos-release" --check
+  "$scripts/notarize-macos-release" --check
+  arch -x86_64 /usr/bin/true || die "needs Rosetta to check the Intel packages"
+
+  # The SDK decides how AppKit draws a window, so Desktop is built with the major
+  # version macos-15 runners have. The Command Line Tools keep it beside newer ones.
+  export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX15.sdk
+  [[ -d $SDKROOT ]] || die "needs the macOS 15 SDK: $SDKROOT"
+
+  work=$(mktemp -d "${TMPDIR:-/tmp}/aven-macos-release.XXXXXX")
+  work=$(cd "$work" && pwd -P)
+  # A sleeping Mac stops the build.
+  caffeinate -i -w $$ >/dev/null 2>&1 &
+  git worktree add --quiet --detach "$work/source" "$commit"
+  trap 'git worktree remove --force "$work/source" 2>/dev/null || true' EXIT
+  root=$PWD
+  scripts=$work/source/scripts
+  version=$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$work/source/Cargo.toml")
+  [[ $tag == "v$version" || $tag == "v$version"-* ]] || die "tag $tag is on version $version"
+  toolchain=$(sed -n 's/^ *toolchain: //p' "$work/source/.github/workflows/release.yml" | sort -u)
+  [[ $toolchain =~ ^[0-9.]+$ ]] || die "release.yml doesn't name one Rust toolchain"
+  rustup toolchain install "$toolchain" --profile minimal \
+    --target aarch64-apple-darwin,x86_64-apple-darwin >/dev/null
+  # The toolchain's own cargo, not a wrapper that takes compiled crates from a
+  # cache other checkouts write to.
+  cargo_dir=$(dirname "$(rustup which cargo --toolchain "$toolchain")")
+
+  echo "building $tag in $work"
+  # Two at a time, one per architecture. The target directories stay, so the next
+  # release compiles only what changed.
+  jobs=()
+  for arch in arm64 amd64; do
+    (
+      cd "$work/source"
+      unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+      export PATH="$cargo_dir:$PATH" SQLX_OFFLINE=true CARGO_BUILD_JOBS=$(($(sysctl -n hw.ncpu) / 2))
+      for artifact in "aven-darwin-$arch" "aven-desktop-darwin-$arch"; do
+        CARGO_TARGET_DIR="$root/target/macos-release/$artifact" \
+          nice -n 5 "$scripts/macos-release-build" compile "$artifact" "$work/$artifact/unsigned"
+      done
+    ) >"$work/build-$arch.log" 2>&1 </dev/null &
+    jobs+=("build-$arch=$!")
+  done
+  wait_for "${jobs[@]}"
+  [[ -z $(git -C "$work/source" status --porcelain) ]] || die "the build changed its checkout"
+
+  echo "signing, notarizing and checking"
+  jobs=()
+  for artifact in "${artifacts[@]}"; do
+    (finish "$artifact" "$work/$artifact" "$version") >"$work/$artifact.log" 2>&1 </dev/null &
+    jobs+=("$artifact=$!")
+  done
+  wait_for "${jobs[@]}"
+  mkdir "$work/release"
+  cp "$work"/aven-*/dist/* "$work/release/"
+  check_packages "$work/release"
+  if [[ $upload == 0 ]]; then
+    echo "made the macOS packages of $tag in $work/release"
+    return
+  fi
+
+  COPYFILE_DISABLE=1 tar --no-mac-metadata -C "$work/release" -cf "$work/build.tar" .
+  sum=$(shasum -a 256 "$work/build.tar" | cut -d' ' -f1)
+  # Named by its checksum, so no upload replaces packages a tag refers to.
+  asset="$work/aven-macos-build-$sum.tar"
+  mv "$work/build.tar" "$asset"
+  gh release view "$store" >/dev/null 2>&1 ||
+    gh release create "$store" --prerelease --latest=false --title "macOS builds" \
+      --notes "Packages that release.yml publishes. Not for installing: use the latest release."
+  gh release upload "$store" "$asset" --clobber
+  check_unpushed "$tag"
+  [[ $(tag_commit "$tag") == "$commit" ]] || die "tag $tag moved during the build"
+  git tag -f -a "$tag" -m "release $tag" -m "$trailer: $sum" "$commit" >/dev/null
+  git worktree remove --force "$work/source"
+  rm -rf "$work"
+  echo "$tag now names the macOS packages $sum; publish it with: just release-publish $tag"
+}
+
+publish() {
+  local tag=$1 commit
+  commit=$(tag_commit "$tag")
+  check_unpushed "$tag"
+  # Only the release commit: what landed on the local main since stays local.
+  git push --atomic origin "$commit:refs/heads/main" "refs/tags/$tag"
+}
+
+# DIR holds exactly the macOS packages of a release, matching their checksums.
+check_packages() {
+  local dir=$1 artifact expected=() target architecture channel dmg
+  for artifact in "${artifacts[@]}"; do
+    describe "$artifact"
+    expected+=("$artifact-app.tar.gz" "$artifact-app.sha256")
+    if [[ $channel == terminal ]]; then
+      expected+=("$artifact.tar.gz" "$artifact.sha256")
+    else
+      expected+=("$dmg.dmg" "$dmg.sha256")
+    fi
+  done
+  [[ $(cd "$dir" && find . -mindepth 1 | LC_ALL=C sort) == $(printf './%s\n' "${expected[@]}" | LC_ALL=C sort) ]] ||
+    die "unexpected set of macOS packages: $(ls "$dir")"
+  (cd "$dir" && for file in *.sha256; do shasum -a 256 -c "$file"; done)
+}
+
+pinned() {
+  local ref=${GITHUB_REF:?} tag sum=
+  if [[ $ref == refs/tags/* ]]; then
+    tag=${ref#refs/tags/}
+    # actions/checkout leaves a tag that points at the commit, without the message.
+    git fetch --quiet --depth=1 --force origin "$ref:$ref"
+    [[ $(git rev-parse "$ref^{commit}") == "$(git rev-parse HEAD)" ]] ||
+      die "tag $tag moved away from the checked-out commit"
+    sum=$(checksum_in "$tag")
+  fi
+  echo "pinned=$sum" >>"${GITHUB_OUTPUT:-/dev/stdout}"
+}
+
+fetch() {
+  local sum=$1 out=$2 work asset
+  [[ $sum =~ ^[0-9a-f]{64}$ ]] || die "not a SHA-256: $sum"
+  mkdir "$out"
+  work=$(mktemp -d)
+  asset="aven-macos-build-$sum.tar"
+  curl --fail --silent --show-error --location --retry 5 --retry-all-errors -o "$work/$asset" \
+    "${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:?}/releases/download/$store/$asset"
+  [[ $(shasum -a 256 "$work/$asset" | cut -d' ' -f1) == "$sum" ]] ||
+    die "$asset doesn't match its checksum"
+  tar -xf "$work/$asset" -C "$out"
+  rm -r "$work"
+  check_packages "$out"
+}
+
+scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+case "${1:-} $#" in
+  "prepare 2") prepare "$2" 1 ;;
+  "prepare 3") [[ $3 == --no-upload ]] || { usage >&2; exit 2; }; prepare "$2" 0 ;;
+  "publish 2") publish "$2" ;;
+  "compile 3") compile "$2" "$3" ;;
+  "pack 3") pack "$2" "$3" ;;
+  "pinned 1") pinned ;;
+  "fetch 3") fetch "$2" "$3" ;;
+  "-h 1" | "--help 1") usage ;;
+  *) usage >&2; exit 2 ;;
+esac

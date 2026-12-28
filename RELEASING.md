@@ -24,9 +24,8 @@ entries. Omit internal work. Include migration steps for breaking changes.
 Keep each bullet on one source line and follow the existing prefixes.
 
 After approval, save the complete bullets without a heading in a temporary
-file outside the checkout. Pass it to the release helper, for example
-`just release --notes "$notes_file" --expect-head "$release_head"` for a
-patch. The helper writes the dated section in the release commit. Without
+file outside the checkout and pass it to `just release` with `--notes`, as
+below. The helper writes the dated section in the release commit. Without
 `--notes`, it can promote an existing `## Unreleased` section unchanged
 and miss later commits.
 
@@ -36,12 +35,43 @@ this check.
 
 ## Publish the binary and libraries
 
-`just release` bumps the binary version and creates the GitHub release tag using
-`cargo-release --skip-publish`. Additional options, such as `--dry-run` or
-`--continue`, are forwarded to the helper. The tag triggers
-`.github/workflows/release.yml` to build release binaries and update Homebrew,
-Nix, and container distribution. The `aven` package has `publish = false`; its
-crates.io name is retained, with old versions yanked rather than deleted.
+```sh
+just release --notes "$notes_file" --expect-head "$release_head"
+just release-macos-build vX.Y.Z
+just release-publish vX.Y.Z
+```
+
+1. `just release` bumps the version, commits and tags locally with
+   `cargo-release --skip-publish --no-push`. It pushes nothing. Additional
+   options, such as `--dry-run`, are forwarded to the helper.
+2. `just release-macos-build` builds, signs, notarizes and checks all macOS
+   packages on this Mac. It uploads them to the `macos-builds` prerelease and
+   puts their checksum in the tag's message. It works from its own checkout of
+   the tag, so commits can land on `main` meanwhile. `--no-upload` tries it
+   without uploading or changing the tag. After a failure, run it again.
+3. `just release-publish` pushes the release commit to `main` together with the
+   tag. Later local commits stay local.
+
+The tag starts `.github/workflows/release.yml`, which builds the Linux packages,
+adds the macOS packages whose checksum the tag names, and publishes the GitHub
+release, Homebrew, Nix and the container. It needs no macOS runner, which GitHub
+may take long to give, or cancel after about 15 minutes. Skip step 2 to have
+runners build and sign instead.
+
+Building on a Mac needs:
+
+- Apple silicon, Rosetta, and an Xcode with the Metal toolchain.
+- The macOS 15 SDK of the Command Line Tools. A newer SDK would change how
+  Desktop's native window parts look.
+- The "Developer ID Application: Zendit Oy (YG824X87Y2)" identity in the login
+  keychain.
+- The notary profile `chasm-notary`. `scripts/notarize-macos-release` says how
+  to make it.
+
+An asset in `macos-builds` can be deleted once its release is published.
+
+The `aven` package has `publish = false`; its crates.io name is retained, with
+old versions yanked rather than deleted.
 
 Library crates remain publishable independently of the binary. For each release:
 
@@ -52,39 +82,8 @@ Library crates remain publishable independently of the binary. For each release:
    `aven-ai-contract`, `aven-core`, then `aven-host`. Skip versions already
    published. Use `cargo publish --locked -p <package>` for each library.
 3. Verify the GitHub release workflow and the library versions on crates.io.
-   To resume the binary release, use `just release --continue`; retry any failed
-   library publication separately.
+   Retry any failed library publication separately.
 
 `aven-mobile` consumes `aven-core` (and transitively `aven-protocol`) from pinned
 Git revisions. `aven-cloud` also consumes `aven-protocol` and `aven-ai-contract`
 from Git. Keep library versions and APIs compatible with their consumers.
-
-## Finish a release without GitHub's macOS runners
-
-GitHub cancels a macOS job that gets no runner within about 15 minutes. One
-missing build skips signing, the GitHub release, Homebrew, Nix and the
-container. `gh run rerun <run-id> --failed` keeps the finished builds, but only
-works once the whole run has ended.
-
-If retries keep getting cancelled, finish on an Apple silicon Mac:
-
-1. Check out the tag in a temporary worktree. Build the missing target with the
-   toolchain and settings from the `build` job in `release.yml`, including
-   `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`. Desktop also needs
-   `MACOSX_DEPLOYMENT_TARGET=13.0`.
-2. Download the finished builds with `gh run download <run-id>`.
-3. Repeat every step of the `sign-macos` job for all four macOS builds.
-   `scripts/sign-macos-release` and `scripts/notarize-macos-release` expect the
-   CI secrets. Locally, run the same `codesign` commands with the Developer ID
-   Application identity in the login keychain, and `notarytool submit` with
-   `--keychain-profile chasm-notary`.
-4. Run `scripts/assemble-nix-release`. Compare the file names with the previous
-   release, then upload everything to a draft GitHub release and publish it.
-5. Generate the formula and cask with `scripts/homebrew-formula` and
-   `scripts/homebrew-cask`, and push them to `raine/homebrew-aven`.
-6. Run the `container-verify`, `container-publish` and `nix-verify` steps from a
-   temporary branch whose only workflow checks out the tag and downloads the
-   published Linux packages. Delete the branch afterwards.
-
-Then delete the failed Release run. Re-running it would replace the published
-files and break the Homebrew and Nix checksums until it finished.

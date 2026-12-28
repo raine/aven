@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Exercises the parts of scripts/macos-release-build that decide what a release
+# publishes, against throwaway repositories: reading the checksum from the tag,
+# pushing only the release, and checking the fetched packages. Runs on Linux and
+# macOS without network access.
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+build="$script_dir/macos-release-build"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
+export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
+unset GITHUB_OUTPUT GITHUB_REF
+
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+
+commit() {
+  git commit -q --allow-empty -m "$1"
+}
+
+# tag NAME COMMIT [CHECKSUM]
+tag() {
+  local message="release $1"
+  [[ $# -lt 3 ]] || message+=$'\n\n'"macos-build-sha256: $3"
+  git tag -a "$1" -m "$message" "$2"
+}
+
+git init -q --bare -b main "$tmp/origin.git"
+git init -q -b main "$tmp/work"
+cd "$tmp/work"
+git remote add origin "$tmp/origin.git"
+commit base
+git push -q origin main
+commit "release v1.2.3"
+release=$(git rev-parse HEAD)
+sum=$(printf '%064d' 7)
+tag v1.2.3 HEAD "$sum"
+commit "later work"
+
+# Publishing pushes the tag and its commit, not what landed since.
+"$build" publish v1.2.3 2>/dev/null
+[[ $(git ls-remote origin refs/heads/main | cut -f1) == "$release" ]] || fail "main isn't the release commit"
+[[ $(git ls-remote origin 'refs/tags/v1.2.3^{}' | cut -f1) == "$release" ]] || fail "the tag wasn't pushed"
+if "$build" publish v1.2.3 2>/dev/null; then fail "published a tag twice"; fi
+if "$build" publish v9.9.9 2>/dev/null; then fail "published a missing tag"; fi
+
+# A diverged main refuses the tag too.
+git clone -q "$tmp/origin.git" "$tmp/other"
+(cd "$tmp/other" && commit "someone else's" && git push -q origin main)
+tag v1.2.4 HEAD
+if "$build" publish v1.2.4 2>/dev/null; then fail "published over a diverged main"; fi
+[[ -z $(git ls-remote origin refs/tags/v1.2.4) ]] || fail "pushed a tag without its commit"
+
+# As on a runner, where actions/checkout leaves a tag without its message.
+runner() {
+  rm -rf "$tmp/runner"
+  git clone -q "$tmp/origin.git" "$tmp/runner"
+  cd "$tmp/runner"
+  git checkout -q "$1^{commit}"
+  git tag -f "$1" HEAD >/dev/null
+  GITHUB_REF="refs/tags/$1" "$build" pinned
+}
+tag v1.2.5 "$release"
+tag v1.2.6 "$release" nonsense
+git push -q origin v1.2.5 v1.2.6
+[[ $(runner v1.2.3) == "pinned=$sum" ]] || fail "didn't read the checksum from the tag"
+[[ $(runner v1.2.5) == "pinned=" ]] || fail "a tag without a checksum isn't left to runners"
+if (runner v1.2.6) >/dev/null 2>&1; then fail "accepted a malformed checksum"; fi
+
+# fetch takes only the exact, complete set of packages.
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+web="$tmp/web/o/r/releases/download/macos-builds"
+mkdir -p "$web"
+store() {
+  local tar_sum
+  tar -C "$tmp/packages" -cf "$tmp/packages.tar" .
+  tar_sum=$(sha256 "$tmp/packages.tar" | cut -d' ' -f1)
+  cp "$tmp/packages.tar" "$web/aven-macos-build-$tar_sum.tar"
+  echo "$tar_sum"
+}
+fetch() {
+  rm -rf "$tmp/fetched"
+  GITHUB_SERVER_URL="file://$tmp/web" GITHUB_REPOSITORY=o/r \
+    "$build" fetch "$1" "$tmp/fetched" >"$tmp/fetch.log" 2>&1
+}
+mkdir "$tmp/packages"
+(
+  cd "$tmp/packages"
+  for file in aven-darwin-{arm64,amd64}{,-app}.tar.gz aven-desktop-darwin-{arm64,amd64}-app.tar.gz \
+    Aven-{arm64,amd64}.dmg; do
+    echo "$file" >"$file"
+    sha256 "$file" >"${file%%.*}.sha256"
+  done
+)
+good=$(store)
+fetch "$good" || fail "rejected good packages: $(cat "$tmp/fetch.log")"
+[[ -f $tmp/fetched/Aven-arm64.dmg ]] || fail "didn't unpack the packages"
+
+echo changed >"$tmp/packages/Aven-arm64.dmg"
+if fetch "$(store)"; then fail "accepted a package that doesn't match its checksum"; fi
+rm "$tmp/packages"/Aven-arm64.*
+if fetch "$(store)"; then fail "accepted an incomplete set"; fi
+echo changed >>"$web/aven-macos-build-$good.tar"
+if fetch "$good"; then fail "accepted packages that aren't the ones the tag names"; fi
+
+echo "ok: publishes only the release commit and tag, reads the tag's checksum, and fetches only the packages it names"

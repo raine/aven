@@ -11,12 +11,24 @@ env:
   BIN_NAME: aven
 
 jobs:
-  # Fails before the builds when the protected signing environment is incomplete.
-  signing-preflight:
+  # Reads from the tag's message whether scripts/macos-release-build already made
+  # the macOS packages on a Mac. If it did, no job needs a macOS runner. Otherwise
+  # this fails before the builds when the protected signing environment is
+  # incomplete.
+  preflight:
     runs-on: ubuntu-latest
     environment: macos-signing
+    permissions:
+      contents: read
+    outputs:
+      pinned: ${{ steps.pinned.outputs.pinned }}
     steps:
+      - uses: actions/checkout@v5
+      - name: Look for macOS packages made before the tag was pushed
+        id: pinned
+        run: scripts/macos-release-build pinned
       - name: Check macOS signing and notarization secrets
+        if: steps.pinned.outputs.pinned == ''
         env:
           APPLE_DEVELOPER_ID_CERT_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_BASE64 }}
           APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
@@ -35,33 +47,15 @@ jobs:
           done
           exit "$missing"
 
+  # Terminal-only builds publish under aven-{darwin,linux}-*, Desktop builds
+  # under aven-desktop-*: macOS builds both per architecture, Linux builds musl
+  # terminal and glibc Desktop archives.
   build:
-    needs: signing-preflight
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:
-        # Terminal-only builds publish under aven-{darwin,linux}-*, Desktop
-        # builds under aven-desktop-*: macOS builds both per architecture,
-        # Linux builds musl terminal and glibc Desktop archives.
         include:
-          - os: macos-15
-            target: aarch64-apple-darwin
-            artifact: aven-darwin-arm64
-            use_cross: false
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            artifact: aven-darwin-amd64
-            use_cross: false
-          - os: macos-15
-            target: aarch64-apple-darwin
-            artifact: aven-desktop-darwin-arm64
-            features: desktop
-            use_cross: false
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            artifact: aven-desktop-darwin-amd64
-            features: desktop
-            use_cross: false
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             artifact: aven-linux-amd64
@@ -105,7 +99,7 @@ jobs:
         with:
           key: ${{ matrix.artifact }}
       - name: Install GPUI build libraries
-        if: runner.os == 'Linux' && matrix.features == 'desktop'
+        if: matrix.features == 'desktop'
         run: |
           sudo apt-get update
           sudo apt-get install -y libfontconfig-dev libfreetype-dev libwayland-dev \
@@ -116,25 +110,12 @@ jobs:
         run: |
           if [ "${{ matrix.use_cross }}" == "true" ]; then
             cross build --release --locked --target "${{ matrix.target }}"
-          elif [ "$RUNNER_OS" == macOS ] && [ -n "$FEATURES" ]; then
-            # Aven Desktop requires macOS 13; terminal-only keeps the default.
-            MACOSX_DEPLOYMENT_TARGET=13.0 \
-              cargo build --release --locked --target "${{ matrix.target }}" --features "$FEATURES"
           elif [ -n "$FEATURES" ]; then
             cargo build --release --locked --target "${{ matrix.target }}" --features "$FEATURES"
           else
             cargo build --release --locked --target "${{ matrix.target }}"
           fi
-      # Signing runs in sign-macos, which never executes build scripts.
-      - name: Upload unsigned macOS binary
-        if: runner.os == 'macOS'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: unsigned-${{ matrix.artifact }}
-          path: target/${{ matrix.target }}/release/${{ env.BIN_NAME }}
-          if-no-files-found: error
       - name: Package
-        if: runner.os != 'macOS'
         env:
           FEATURES: ${{ matrix.features }}
         run: |
@@ -146,34 +127,90 @@ jobs:
           fi
           shasum -a 256 "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.sha256"
       - name: Smoke test packaged binary
-        if: runner.os != 'macOS' && matrix.features != 'desktop' && matrix.target != 'aarch64-unknown-linux-musl'
+        if: matrix.features != 'desktop' && matrix.target != 'aarch64-unknown-linux-musl'
         run: |
           package_dir="package-${{ matrix.artifact }}"
           mkdir "$package_dir"
           tar -xzf ${{ matrix.artifact }}.tar.gz -C "$package_dir"
           "$package_dir/${BIN_NAME}" --help
       - name: Install Linux Desktop smoke test tools
-        if: runner.os == 'Linux' && matrix.features == 'desktop'
+        if: matrix.features == 'desktop'
         run: sudo apt-get install -y binutils dbus desktop-file-utils python3 x11-utils xvfb libegl1 libgl1-mesa-dri fonts-dejavu-core
       - name: Smoke test Linux Desktop archive and installer
-        if: runner.os == 'Linux' && matrix.features == 'desktop'
+        if: matrix.features == 'desktop'
         run: |
           sha256sum -c "${{ matrix.artifact }}.sha256"
           target="${{ matrix.target }}"
           scripts/check-linux-desktop-release "${{ matrix.artifact }}.tar.gz" "${target%%-*}"
       - uses: actions/upload-artifact@v7
-        if: runner.os != 'macOS'
         with:
           name: ${{ matrix.artifact }}
           path: |
             ${{ matrix.artifact }}.tar.gz
             ${{ matrix.artifact }}.sha256
 
+  # The macOS packages the tag's message names, signed and notarized.
+  fetch-macos:
+    needs: preflight
+    if: needs.preflight.outputs.pinned != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download the macOS packages and check them
+        env:
+          PINNED: ${{ needs.preflight.outputs.pinned }}
+        run: scripts/macos-release-build fetch "$PINNED" dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aven-macos
+          path: dist/
+          if-no-files-found: error
+
+  build-macos:
+    needs: preflight
+    if: needs.preflight.outputs.pinned == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            artifact: aven-darwin-arm64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            artifact: aven-darwin-amd64
+          - os: macos-15
+            target: aarch64-apple-darwin
+            artifact: aven-desktop-darwin-arm64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            artifact: aven-desktop-darwin-amd64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.0
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.artifact }}
+      - name: Build
+        run: scripts/macos-release-build compile "${{ matrix.artifact }}" unsigned
+      # Signing runs in sign-macos, which never executes build scripts.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: unsigned-${{ matrix.artifact }}
+          path: unsigned/
+          if-no-files-found: error
+
   # Runs no cargo or build scripts. The signing and notarization scripts remove
   # the imported key and API key before package validation and smoke tests;
   # GitHub actions are pinned.
   sign-macos:
-    needs: build
+    needs: build-macos
     runs-on: ${{ matrix.os }}
     environment: macos-signing
     permissions:
@@ -185,20 +222,16 @@ jobs:
           - artifact: aven-darwin-arm64
             os: macos-15
             channel: terminal
-            architecture: arm64
           - artifact: aven-darwin-amd64
             os: macos-15-intel
             channel: terminal
-            architecture: x86_64
           - artifact: aven-desktop-darwin-arm64
             os: macos-15
             channel: desktop
-            architecture: arm64
             dmg: Aven-arm64
           - artifact: aven-desktop-darwin-amd64
             os: macos-15-intel
             channel: desktop
-            architecture: x86_64
             dmg: Aven-amd64
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -259,85 +292,8 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
         run: scripts/notarize-macos-release "dmg/${{ matrix.dmg }}.dmg"
-      - name: Package
-        run: |
-          mkdir dist
-          if [[ "${{ matrix.channel }}" == terminal ]]; then
-            scripts/package-macos-binary "unsigned/${BIN_NAME}" "dist/${{ matrix.artifact }}.tar.gz"
-          else
-            mv "dmg/${{ matrix.dmg }}.dmg" dist/
-          fi
-          tar --no-mac-metadata -C unsigned-app -czf "dist/${{ matrix.artifact }}-app.tar.gz" Aven.app
-          cd dist
-          for archive in *; do
-            shasum -a 256 "$archive" > "${archive%%.*}.sha256"
-          done
-          ls -l
-      # `aven update` in every installed version refuses larger archives.
-      - name: Check archive sizes
-        if: matrix.channel == 'terminal'
-        run: |
-          for archive in "dist/${{ matrix.artifact }}.tar.gz" "dist/${{ matrix.artifact }}-app.tar.gz"; do
-            if (( $(stat -f %z "$archive") > 64 * 1024 * 1024 )); then
-              echo "::error::$archive exceeds the 64 MiB update limit"
-              exit 1
-            fi
-          done
-      - name: Smoke test packaged binary
-        if: matrix.channel == 'terminal'
-        run: |
-          package_dir="package-${{ matrix.artifact }}"
-          mkdir "$package_dir"
-          (cd dist && shasum -a 256 -c "${{ matrix.artifact }}.sha256")
-          # macOS tar hides AppleDouble ._ entries when listing; the updater does not.
-          entries=$(python3 -I -c 'import sys, tarfile
-          for m in tarfile.open(sys.argv[1]):
-              print("file" if m.isreg() else "other", m.name)' "dist/${{ matrix.artifact }}.tar.gz")
-          if [[ $entries != "file $BIN_NAME" ]]; then
-            echo "::error::bare archive must contain only $BIN_NAME"
-            exit 1
-          fi
-          tar -xzf "dist/${{ matrix.artifact }}.tar.gz" -C "$package_dir"
-          cmp "unsigned/${BIN_NAME}" "$package_dir/${BIN_NAME}"
-          scripts/verify-macos-release "$package_dir/${BIN_NAME}" "${{ matrix.architecture }}"
-          scripts/test-verify-macos-release "$package_dir/${BIN_NAME}"
-          "$package_dir/${BIN_NAME}" --help </dev/null
-      - name: Smoke test packaged app
-        run: |
-          package_dir="package-${{ matrix.artifact }}-app"
-          mkdir "$package_dir"
-          (cd dist && shasum -a 256 -c "${{ matrix.artifact }}-app.sha256")
-          if tar -tzf "dist/${{ matrix.artifact }}-app.tar.gz" | grep -v '^Aven\.app/'; then
-            echo "::error::app archive contains entries outside Aven.app/"
-            exit 1
-          fi
-          tar -xzf "dist/${{ matrix.artifact }}-app.tar.gz" -C "$package_dir"
-          diff -r unsigned-app/Aven.app "$package_dir/Aven.app"
-          scripts/verify-macos-release "$package_dir/Aven.app" "${{ matrix.architecture }}"
-          scripts/test-verify-macos-release "$package_dir/Aven.app"
-          scripts/stapler validate "$package_dir/Aven.app"
-          if ! spctl --assess --type execute --verbose=4 "$package_dir/Aven.app" >spctl.log 2>&1; then
-            cat spctl.log
-            exit 1
-          fi
-          cat spctl.log
-          grep -qx 'source=Notarized Developer ID' spctl.log
-          ln -s "$PWD/$package_dir/Aven.app/Contents/MacOS/${BIN_NAME}" "$package_dir/${BIN_NAME}"
-          "$package_dir/${BIN_NAME}" --help </dev/null
-      - name: Smoke test disk image
-        if: matrix.channel == 'desktop'
-        run: |
-          dmg="dist/${{ matrix.dmg }}.dmg"
-          (cd dist && shasum -a 256 -c "${{ matrix.dmg }}.sha256")
-          scripts/test-verify-macos-release "$dmg"
-          scripts/stapler validate "$dmg"
-          if ! spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg" >spctl.log 2>&1; then
-            cat spctl.log
-            exit 1
-          fi
-          cat spctl.log
-          grep -qx 'source=Notarized Developer ID' spctl.log
-          scripts/check-macos-dmg "$dmg" unsigned-app/Aven.app
+      - name: Package and check
+        run: scripts/macos-release-build pack "${{ matrix.artifact }}" .
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: ${{ matrix.artifact }}
@@ -345,9 +301,14 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [build, sign-macos]
+    needs: [build, fetch-macos, sign-macos]
     # Hyphenated tags such as v1.2.3-signtest.1 build and sign without publishing.
-    if: ${{ !contains(github.ref_name, '-') }}
+    # One of the macOS jobs is always skipped, so the default success() is false
+    # here and in every job that needs this one.
+    if: >-
+      ${{ !cancelled() && !contains(github.ref_name, '-') &&
+      needs.build.result == 'success' &&
+      (needs.fetch-macos.result == 'success' || needs.sign-macos.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -372,7 +333,7 @@ jobs:
 
   update-tap:
     needs: release
-    if: ${{ !contains(github.ref_name, '-') }}
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -411,7 +372,7 @@ jobs:
 
   nix-verify:
     needs: release
-    if: ${{ !contains(github.ref_name, '-') }}
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -468,7 +429,7 @@ jobs:
 
   container-publish:
     needs: [release, container-verify]
-    if: ${{ !contains(github.ref_name, '-') }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.container-verify.result == 'success' }}
     runs-on: ubuntu-latest
     concurrency:
       group: aven-container-publish
