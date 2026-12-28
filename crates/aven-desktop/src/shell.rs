@@ -3286,6 +3286,7 @@ impl Root {
                 .on_action(cx.listener(Self::jump_to_blocker))
                 .on_action(cx.listener(Self::jump_to_epic))
                 .on_action(cx.listener(Self::expand))
+                .on_action(cx.listener(Self::copy_tasks))
                 .on_action(cx.listener(Self::copy_ref))
                 .on_action(cx.listener(Self::copy_id))
                 .on_action(cx.listener(Self::copy_title))
@@ -3895,6 +3896,38 @@ mod tests {
     ) -> Option<Arc<gpui::RenderImage>> {
         cx.run_until_parked();
         root.update(cx, |root, cx| root.previews.read(cx).held(path))
+    }
+
+    #[gpui::test]
+    fn the_copy_key_copies_marked_tasks_or_the_selected_one(cx: &mut TestAppContext) {
+        let _turn = text_size();
+        let (root, cx) = window(cx, 3);
+        let copied = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            });
+            cx.read_from_clipboard().and_then(|item| item.text())
+        };
+        let ids: Vec<TaskId> = root.update_in(cx, |root, window, cx| {
+            window.focus(&root.focus, cx);
+            let tasks = &root.session.snapshot.tasks;
+            let ids: Vec<TaskId> = tasks.iter().map(|row| row.id.clone()).collect();
+            root.session.select(ids[1].clone());
+            cx.notify();
+            ids
+        });
+        cx.run_until_parked();
+        assert_eq!(copied(cx).as_deref(), Some("APP-1 Task 1"));
+
+        root.update(cx, |root, cx| {
+            root.session.toggle_mark(ids[2].clone());
+            root.session.toggle_mark(ids[0].clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(copied(cx).as_deref(), Some("APP-0 Task 0\nAPP-2 Task 2"));
     }
 
     #[gpui::test]

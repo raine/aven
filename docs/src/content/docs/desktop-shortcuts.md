@@ -121,6 +121,7 @@ example `alt-q: view-queue`.
 | Mark and move up | `K` | `K` | `extend-marks-up` |
 | Mark all visible tasks | `t V` | `t V` | `toggle-mark-all` |
 | Clear marks | `t C` | `t C` | `clear-marks` |
+| Copy the ref and title | `cmd-c` | `ctrl-c` | `copy-task` |
 | Copy the ref | `y r` | `y r` | `copy-ref` |
 | Copy the ID | `y i` | `y i` | `copy-id` |
 | Copy the title | `y t` | `y t` | `copy-title` |

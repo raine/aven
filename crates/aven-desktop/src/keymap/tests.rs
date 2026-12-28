@@ -101,9 +101,9 @@ fn text_fields_and_dialogs_keep_their_keys(cx: &mut TestAppContext) {
             for key in command.keys.iter().filter(|key| key.0.len() == 1) {
                 let reaches = |places: &[&str]| {
                     let ran = runs(&key.spellings()[0], places, cx);
-                    // Undo is a text field's own command too.
+                    // Undo and copy are a text field's own commands too.
                     let ours = ran.iter().any(|ran| ran.partial_eq(&*command.action));
-                    ours && command.name != "undo"
+                    ours && !matches!(command.name, "undo" | "copy-task")
                 };
                 let everywhere = !key.types() && command.place.covers_text();
                 assert_eq!(reaches(&["Aven", "TextInput"]), everywhere, "{key:?}");

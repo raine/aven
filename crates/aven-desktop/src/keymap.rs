@@ -427,6 +427,12 @@ fn defaults() -> Vec<Command> {
         command("clear-marks", "Clear marks", ClearMarks, &["t C"]),
         command("create-gist", "Gist", PublishGist, &["t g"]),
         // y
+        command(
+            "copy-task",
+            "Ref and title",
+            input::Copy,
+            &[secondary!("c")],
+        ),
         command("copy-ref", "Ref", CopyRef, &["y r"]),
         command("copy-id", "ID", CopyId, &["y i"]),
         command("copy-title", "Title", CopyTitle, &["y t"]),

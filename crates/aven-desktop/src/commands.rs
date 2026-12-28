@@ -1223,6 +1223,24 @@ impl Root {
         cx.notify();
     }
 
+    /// Copies the ref and title of the marked tasks or the target, one per line.
+    pub(crate) fn copy_tasks(&mut self, _: &input::Copy, _: &mut Window, cx: &mut Context<Self>) {
+        let mut rows = self.marked_rows();
+        if rows.is_empty() {
+            rows.extend(self.target_row());
+        }
+        let what = match rows.len() {
+            0 => return,
+            1 => "ref and title".to_string(),
+            count => format!("{count} tasks"),
+        };
+        let lines: Vec<String> = rows
+            .iter()
+            .map(|row| format!("{} {}", row.reference, row.title))
+            .collect();
+        self.copy_text(lines.join("\n"), &what, cx);
+    }
+
     pub(crate) fn copy_id(&mut self, _: &CopyId, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.target_id() {
             self.copy_text(id.to_string(), "ID", cx);
@@ -1334,6 +1352,7 @@ impl Root {
             });
             entries.extend([
                 Entry::head("Copy"),
+                Entry::action("Copy ref and title", input::Copy, cx),
                 Entry::action("Copy ref", CopyRef, cx),
                 Entry::action("Copy ID", CopyId, cx),
                 Entry::action("Copy title", CopyTitle, cx),

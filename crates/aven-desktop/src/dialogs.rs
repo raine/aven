@@ -162,6 +162,7 @@ pub(crate) const HELP: [(&str, &[HelpLine]); 6] = [
     (
         "Copy and app",
         &[
+            ("Ref and title", &["copy-task"], ""),
             ("Ref", &["copy-ref"], ""),
             ("ID", &["copy-id"], ""),
             ("Title", &["copy-title"], ""),
