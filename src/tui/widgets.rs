@@ -170,14 +170,11 @@ pub(crate) fn title_cell(theme: &Theme, item: &TaskListItem, max_width: usize) -
 }
 
 pub(crate) fn label_cell(theme: &Theme, labels: &[String], max_width: usize) -> Line<'static> {
-    if max_width == 0 {
+    let text = label_summary_text(labels, max_width);
+    if text.is_empty() {
         return Line::from("");
     }
-    let text = label_summary_text(labels);
     let text_width = text.width();
-    if text.is_empty() || text_width > max_width {
-        return Line::from("");
-    }
     let trailing_gap = usize::from(text_width < max_width);
     let padding = max_width.saturating_sub(text_width + trailing_gap);
     let mut spans = vec![
@@ -190,16 +187,21 @@ pub(crate) fn label_cell(theme: &Theme, labels: &[String], max_width: usize) -> 
     Line::from(spans)
 }
 
-fn label_summary_text(labels: &[String]) -> String {
-    let Some(first) = labels.first() else {
-        return String::new();
-    };
-    let more = labels.len().saturating_sub(1);
-    if more == 0 {
-        first.clone()
-    } else {
-        format!("{first} +{more}")
-    }
+/// The most leading whole labels that fit `max_width` cells, then `+N` for the rest.
+/// Empty when not even `+N` fits.
+pub(crate) fn label_summary_text(labels: &[String], max_width: usize) -> String {
+    (0..=labels.len())
+        .rev()
+        .map(|shown| {
+            let text = labels[..shown].join(" ");
+            match (shown, labels.len() - shown) {
+                (_, 0) => text,
+                (0, more) => format!("+{more}"),
+                (_, more) => format!("{text} +{more}"),
+            }
+        })
+        .find(|text| text.width() <= max_width)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -302,7 +304,7 @@ mod tests {
 
         let rendered = label_cell(THEME, &item.labels, 11).to_string();
 
-        assert_eq!(rendered, " search +1 ");
+        assert_eq!(rendered, " search ux ");
         assert_eq!(rendered.chars().count(), 11);
     }
 
@@ -326,13 +328,34 @@ mod tests {
     }
 
     #[test]
-    fn label_cell_hides_labels_when_space_is_tight() {
+    fn label_cell_counts_labels_when_space_is_tight() {
         let mut item = task_list_item("Short title");
         item.labels = vec!["search".to_string()];
 
         let rendered = label_cell(THEME, &item.labels, 5).to_string();
 
-        assert_eq!(rendered, "");
+        assert_eq!(rendered, "  +1 ");
+        assert_eq!(label_cell(THEME, &item.labels, 1).to_string(), "");
+    }
+
+    #[test]
+    fn label_cell_shows_whole_leading_labels_then_remaining_count() {
+        let ascii = ["accessibility", "backend", "needs-review"];
+        let wide = ["한글", "입력", "라벨"];
+        for (labels, width, expected) in [
+            (ascii, 34, "accessibility backend needs-review"),
+            (ascii, 24, "accessibility backend +1"),
+            (ascii, 15, "            +3 "),
+            (["ab", "accessibility", "ux"], 8, "  ab +2 "),
+            (wide, 14, "한글 입력 라벨"),
+            (wide, 12, "한글 입력 +1"),
+        ] {
+            let labels = labels.map(str::to_string);
+            let line = label_cell(THEME, &labels, width);
+
+            assert_eq!(line.to_string(), expected, "width {width}");
+            assert_eq!(line.width(), width);
+        }
     }
 
     #[test]

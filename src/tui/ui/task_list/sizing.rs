@@ -5,16 +5,17 @@ use crate::config::TableColumn;
 use crate::query::TaskListItem;
 use crate::queue::now_seconds;
 use crate::tui::store::TaskListRenderMode;
+use crate::tui::widgets::label_summary_text;
 use ratatui::layout::Constraint;
 use unicode_width::UnicodeWidthStr;
 
 /// Compact due labels are at most five columns wide; the sixth is the cell gutter.
 pub(super) const DUE_COLUMN_WIDTH: u16 = 6;
 
-pub(super) fn task_list_columns(source: &TaskListSource<'_>, narrow: bool) -> [Constraint; 9] {
+pub(super) fn task_list_columns(source: &TaskListSource<'_>, list_width: u16) -> [Constraint; 9] {
     task_list_columns_for_tasks(
         source,
-        narrow,
+        list_width,
         &source.tasks.iter().collect::<Vec<_>>(),
         EpicSelectionContext::default(),
     )
@@ -22,10 +23,11 @@ pub(super) fn task_list_columns(source: &TaskListSource<'_>, narrow: bool) -> [C
 
 pub(super) fn task_list_columns_for_tasks(
     source: &TaskListSource<'_>,
-    narrow: bool,
+    list_width: u16,
     label_tasks: &[&TaskListItem],
     epic_selection: EpicSelectionContext<'_>,
 ) -> [Constraint; 9] {
+    let narrow = is_narrow(list_width);
     let epics = source.view_state.render_mode() == TaskListRenderMode::Epics;
     let project_width = if epics && narrow {
         0
@@ -35,7 +37,7 @@ pub(super) fn task_list_columns_for_tasks(
     let label_width = if epics {
         if narrow { 18 } else { 24 }
     } else {
-        label_column_width_from_task_refs(label_tasks, narrow)
+        label_column_width_from_task_refs(label_tasks, list_width)
     };
     let metadata_width = metadata_column_width_from_task_refs(
         label_tasks,
@@ -55,6 +57,10 @@ pub(super) fn task_list_columns_for_tasks(
         TableColumn::Time => Constraint::Length(5),
         TableColumn::Due => Constraint::Length(DUE_COLUMN_WIDTH),
     })
+}
+
+fn is_narrow(list_width: u16) -> bool {
+    list_width < 90
 }
 
 /// Width of the status column, including the gutter that follows it.
@@ -89,31 +95,24 @@ pub(super) fn visible_task_items<'a>(
 }
 
 #[cfg(test)]
-pub(super) fn label_column_width_from_tasks(tasks: &[TaskListItem], narrow: bool) -> u16 {
+pub(super) fn label_column_width_from_tasks(tasks: &[TaskListItem], list_width: u16) -> u16 {
     let tasks = tasks.iter().collect::<Vec<_>>();
-    label_column_width_from_task_refs(&tasks, narrow)
+    label_column_width_from_task_refs(&tasks, list_width)
 }
 
-pub(super) fn label_column_width_from_task_refs(tasks: &[&TaskListItem], narrow: bool) -> u16 {
-    if narrow {
+pub(super) fn label_column_width_from_task_refs(tasks: &[&TaskListItem], list_width: u16) -> u16 {
+    if is_narrow(list_width) {
         return 0;
     }
+    let max_width = (list_width / 4).max(18);
     tasks
         .iter()
         .filter(|item| !item.labels.is_empty())
-        .map(|item| {
-            let first = item.labels.first().map_or(0, |label| label.width());
-            let more = item.labels.len().saturating_sub(1);
-            let summary_width = if more == 0 {
-                first
-            } else {
-                first + more.to_string().len() + 2
-            };
-            summary_width as u16 + 2
-        })
+        // The table layout takes one gutter cell out of the column.
+        .map(|item| label_summary_text(&item.labels, usize::from(max_width - 1)).width() as u16 + 2)
         .max()
         .unwrap_or(0)
-        .min(18)
+        .min(max_width)
 }
 
 #[cfg(test)]
@@ -204,7 +203,7 @@ mod tests {
     fn label_column_width_collapses_without_visible_labels() {
         let tasks = vec![task_list_item("plain"), task_list_item("also plain")];
 
-        assert_eq!(label_column_width_from_tasks(&tasks, false), 0);
+        assert_eq!(label_column_width_from_tasks(&tasks, 100), 0);
     }
 
     #[test]
@@ -212,7 +211,20 @@ mod tests {
         let mut task = task_list_item("labeled");
         task.labels = vec!["search".to_string(), "ux".to_string()];
 
-        assert_eq!(label_column_width_from_tasks(&[task], false), 11);
+        assert_eq!(label_column_width_from_tasks(&[task], 100), 11);
+    }
+
+    #[test]
+    fn label_column_width_grows_with_the_list_up_to_what_labels_need() {
+        let mut task = task_list_item("labeled");
+        task.labels = ["accessibility", "backend", "needs-review"]
+            .map(str::to_string)
+            .to_vec();
+        let tasks = [task];
+
+        assert_eq!(label_column_width_from_tasks(&tasks, 90), 18);
+        assert_eq!(label_column_width_from_tasks(&tasks, 100), 25);
+        assert_eq!(label_column_width_from_tasks(&tasks, 200), 36);
     }
 
     #[test]
@@ -220,7 +232,7 @@ mod tests {
         let mut task = task_list_item("labeled");
         task.labels = vec!["한글".to_string()];
 
-        assert_eq!(label_column_width_from_tasks(&[task], false), 6);
+        assert_eq!(label_column_width_from_tasks(&[task], 100), 6);
     }
 
     #[test]
@@ -236,7 +248,7 @@ mod tests {
         let mut task = task_list_item("labeled");
         task.labels = vec!["search".to_string()];
 
-        assert_eq!(label_column_width_from_tasks(&[task], true), 0);
+        assert_eq!(label_column_width_from_tasks(&[task], 89), 0);
     }
 
     #[test]
