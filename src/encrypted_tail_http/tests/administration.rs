@@ -315,13 +315,7 @@ async fn workspace_deletion_converges_and_keeps_concurrent_peer_edits() {
         )
         .await
         .unwrap();
-    aven_core::test_support::set_established_protocol(&f.seed, 19)
-        .await
-        .unwrap();
     f.seed.delete_workspace(&side.id, &[], true).await.unwrap();
-    aven_core::test_support::set_established_protocol(&f.seed, 18)
-        .await
-        .unwrap();
     converge(&f).await;
 
     let expected = administered_state(&f.seed).await;

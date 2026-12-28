@@ -24,8 +24,14 @@ async fn serialize_local_change(
     field: Option<&str>,
     payload: &Value,
 ) -> Result<String> {
-    let protocol = crate::sync::protocol::replica_protocol(conn).await?;
-    crate::sync::protocol::validate_operation(protocol, op_type, field, payload)?;
+    // Refuses to write when the database records a protocol this build cannot read.
+    crate::sync::protocol::replica_protocol(conn).await?;
+    crate::sync::protocol::validate_operation(
+        crate::sync::protocol::PRODUCED_PROTOCOL,
+        op_type,
+        field,
+        payload,
+    )?;
     crate::sync::wire::serialize_change_payload(payload)
 }
 

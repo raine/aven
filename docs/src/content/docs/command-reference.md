@@ -800,6 +800,7 @@ Manage task universes in the database.
 aven workspace list
 aven workspace create <name>
 aven workspace rename <workspace> <new-name>
+aven workspace delete <workspace> [--force]
 ```
 
 `list` prints every workspace key and name. `create` derives a normalized key from the name. `rename` accepts a workspace name or key and updates its name and key.
@@ -808,6 +809,16 @@ aven workspace rename <workspace> <new-name>
 aven workspace create "Client work"
 aven workspace rename client-work "Consulting"
 aven workspace list
+```
+
+`delete` removes a workspace and everything in it from view on every synced device. There is no command to restore it. Its name becomes available for a new workspace. The `default` workspace can be renamed but not deleted.
+
+Deletion is refused while the workspace still has tasks (including done and canceled ones), recurring tasks that aren't stopped, or unresolved conflicts, or while `workspace.default` or `workspace.routes` in this device's configuration selects it. Pass `--force` to delete it anyway. Aven doesn't edit your configuration, so remove those entries yourself. To keep some of the tasks, [move them](#aven-move) to another workspace first.
+
+Deleting hides the data but doesn't erase it from the database or the sync server.
+
+```sh
+aven workspace delete consulting
 ```
 
 ### `aven project`

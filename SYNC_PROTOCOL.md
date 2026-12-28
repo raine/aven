@@ -7,7 +7,7 @@ protocol constants. Core sync implementation lives in
 required to change it.
 
 Scope: this workspace ships only end-to-end encrypted sync. Its encrypted tail
-validates retained and new operations against replica protocol 18 through the
+validates retained operations against the newest readable protocol through the
 operation contracts and persisted replica behavior below, so those sections
 govern every shared operation change. Merge tests sync replicas in process
 through the encrypted tail with `aven-core`'s `test-support` feature. Sync has
@@ -132,10 +132,12 @@ implementation.
 
 Reading and producing are separate. Wire validation, encrypted-tail validation,
 shared snapshot and JSON import validation, and the integrity check accept every
-operation up to `SYNC_PROTOCOL_VERSION`. The creation gate only lets a replica
-produce an operation once its established protocol reaches that operation's
-requirement. Encrypted replicas establish protocol 18, so they read protocol-19
-operations from peers but do not produce them.
+operation up to `SYNC_PROTOCOL_VERSION`. The creation gate lets a build produce
+operations up to `PRODUCED_PROTOCOL` in `sync/protocol.rs`, currently 19. It
+applies equally to synced and local-only databases. It does not depend on the
+recorded protocol, which stays 18 for encrypted replicas, or on the server,
+which cannot see operations. Raise `PRODUCED_PROTOCOL` only after builds that
+read the new operations are published on every platform.
 
 Protocol 19 adds `delete_workspace`. Its payload is `{"deleted_at": <timestamp>}`
 with no field or base version, and it never targets the default workspace.
@@ -161,9 +163,9 @@ identity, ordering, and version metadata. It has no per-operation protocol-numbe
 field. An operation's meaning comes from its immutable name and payload contract.
 
 `sync/protocol.rs` registers operations and relevant closed values. The central
-creation gate compares their requirements with the replica's established
-protocol. An unknown operation fails closed. New values in existing operations
-must also be gated; registering only new operation names is insufficient.
+creation gate compares their requirements with `PRODUCED_PROTOCOL`. An unknown
+operation fails closed. New values in existing operations must also be gated;
+registering only new operation names is insufficient.
 
 A future operation registration might look like this schematic example:
 
@@ -260,19 +262,16 @@ also capture the previous local behavior so stale local contexts reject
 transactionally.
 
 Both ordinary and explicit-identity change insertion helpers in `db.rs` use the
-central gate inside the owning transaction, before sequence allocation. An app
-update, offline restart, missing sync configuration, or disabled sync must not
-silently promote shared-operation creation to a newer protocol.
+central gate inside the owning transaction, before sequence allocation. What a
+build may create is fixed at release by `PRODUCED_PROTOCOL`; the recorded
+protocol does not raise or lower it.
 
-A missing established protocol defaults to the maintained baseline. This policy
-also applies to permanently local-only databases. Local-only interface and query
-features remain unrestricted, but newer shared features require an established
-compatible server relationship. There is no standalone latest-protocol toggle.
+A missing established protocol defaults to the maintained baseline. A recorded
+protocol outside the supported range fails closed on open and on every write.
 
 JSON import clears the server relationship and compatibility metadata and
-validates restored history and materialized closed values against the baseline.
-SQLite backups preserve the relationship. Importing newer-only shared data needs
-an explicit policy decision; do not silently relax baseline import validation.
+validates restored history and materialized closed values against
+`SYNC_PROTOCOL_VERSION`. SQLite backups preserve the relationship.
 
 ## Adding a protocol version
 
@@ -306,10 +305,10 @@ an explicit policy decision; do not silently relax baseline import validation.
    operations, and a client stops syncing at the first record it cannot
    interpret. Ship in two releases: first a release on every supported platform
    that reads the new operation or field but does not produce it, then a later
-   release that produces it. External mobile-store availability of the reading
-   release must be checked separately from this workspace's builds. Warn users
-   that devices left on older releases pause sync, retaining their local work,
-   until updated.
+   release that raises `PRODUCED_PROTOCOL`. External mobile-store availability
+   of the reading release must be checked separately from this workspace's
+   builds. Warn users that devices left on older releases pause sync, retaining
+   their local work, until updated.
 
 The vocabulary test compares all production operation names with the frozen
 protocol-18 list plus each newer protocol's registered list. Add new operations

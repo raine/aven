@@ -700,9 +700,6 @@ mod tests {
         db.publish_device_label([7; 32], "Office Mac")
             .await
             .unwrap();
-        crate::test_support::set_established_protocol(db, 19)
-            .await
-            .unwrap();
         let disposable = db.create_workspace("Disposable").await.unwrap();
         db.delete_workspace(&disposable.id, &[], false)
             .await

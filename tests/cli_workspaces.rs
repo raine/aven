@@ -685,16 +685,6 @@ fn workspace_delete_reports_refusals_then_frees_the_name() {
     let db = env.db("delete.sqlite");
     ok(env.aven(&db, ["workspace", "create", "Side"]));
     contains_all(
-        &fail(env.aven(&db, ["workspace", "delete", "side", "--force"])),
-        &["error workspace-delete-unavailable"],
-    );
-
-    // A replica produces the deletion once its established protocol allows it.
-    common::execute_sql(
-        &db,
-        "INSERT OR REPLACE INTO meta(key, value) VALUES ('sync_established_protocol', '19')",
-    );
-    contains_all(
         &fail(env.aven(&db, ["workspace", "delete", "default"])),
         &["error default-workspace-protected"],
     );

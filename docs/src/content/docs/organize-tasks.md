@@ -32,11 +32,13 @@ Most people need only one workspace. Create another to keep separate areas of
 work apart, such as personal and work tasks. Use separate databases when they
 need independent configuration or synchronization.
 
-The TUI switches between existing workspaces but does not create them. Create an
-extra workspace once with `aven workspace create personal`, then press `g w` to
-switch the active workspace. The header shows which workspace is open, and every
-task view changes to that workspace. Renaming workspaces is covered by the
-[workspace command reference](/command-reference/#aven-workspace).
+Create an extra workspace with `W n` in the TUI or
+`aven workspace create personal`, then press `g w` to switch the active
+workspace. The header shows which workspace is open, and every task view changes
+to that workspace. Press `W r` to rename a workspace, or run `:workspace-delete`
+to delete one you no longer need. The
+[workspace command reference](/command-reference/#aven-workspace) covers the
+same actions in the CLI and what deletion does.
 
 ## Assign tasks to projects
 

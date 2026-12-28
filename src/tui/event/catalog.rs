@@ -1098,6 +1098,13 @@ pub(crate) const COMMANDS: &[BuiltInCommand] = &[
         }],
         Action::BeginRenameWorkspace,
     ),
+    BuiltInCommand::implemented(
+        "workspace-delete",
+        "delete a workspace",
+        "Workspaces",
+        &[],
+        Action::BeginDeleteWorkspace,
+    ),
     // Add/Create
     BuiltInCommand::implemented(
         "add-task",

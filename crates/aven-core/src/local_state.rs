@@ -778,9 +778,6 @@ mod tests {
         database.rename_workspace("default", "Home").await.unwrap();
         let personal = database.create_workspace("Personal").await.unwrap();
         database.select_queue_workspace(&personal.id).await.unwrap();
-        crate::test_support::set_established_protocol(&database, 19)
-            .await
-            .unwrap();
         database
             .delete_workspace(&personal.id, &[], true)
             .await

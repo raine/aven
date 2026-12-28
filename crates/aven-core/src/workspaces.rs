@@ -426,12 +426,6 @@ pub(crate) async fn delete_workspace(
     config_entries: &[String],
     force: bool,
 ) -> Result<(Workspace, WorkspaceContents)> {
-    let protocol = crate::sync::protocol::replica_protocol(conn).await?;
-    if protocol < crate::sync::protocol::required_protocol(op_type::DELETE_WORKSPACE)? {
-        bail!(
-            "error workspace-delete-unavailable hint=\"a later Aven release enables workspace deletion\""
-        );
-    }
     let workspace = workspace_for_id(conn, workspace_id).await?;
     if workspace.id.as_str() == DEFAULT_WORKSPACE_ID {
         bail!("error default-workspace-protected");
@@ -517,28 +511,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deletion_is_unavailable_until_the_replica_produces_protocol_19() {
-        let (_dir, database) = database().await;
-        let side = database.create_workspace("Side").await.unwrap();
-        let error = database
-            .delete_workspace(&side.id, &[], true)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.starts_with("error workspace-delete-unavailable"),
-            "{error}"
-        );
-        assert!(database.find_workspace("side").await.unwrap().is_some());
-        assert_eq!(delete_change_count(&database).await, 0);
-    }
-
-    #[tokio::test]
     async fn deletion_refuses_in_order_then_archives_and_frees_the_name() {
         let (_dir, database) = database().await;
-        crate::test_support::set_established_protocol(&database, 19)
-            .await
-            .unwrap();
         let default = database.find_workspace("default").await.unwrap().unwrap();
         let error = database
             .delete_workspace(&default.id, &["workspace.default".into()], true)
@@ -607,9 +581,6 @@ mod tests {
     #[tokio::test]
     async fn unresolved_conflicts_alone_keep_a_workspace_from_being_empty() {
         let (_dir, database) = database().await;
-        crate::test_support::set_established_protocol(&database, 19)
-            .await
-            .unwrap();
         let side = database.create_workspace("Side").await.unwrap();
         let mut conn = database.acquire_writer().await.unwrap();
         sqlx::query(
@@ -639,11 +610,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exported_deletion_history_imports_into_a_baseline_replica() {
+    async fn exported_deletion_history_imports_into_another_database() {
         let (_dir, source) = database().await;
-        crate::test_support::set_established_protocol(&source, 19)
-            .await
-            .unwrap();
         let side = source.create_workspace("Side").await.unwrap();
         source.delete_workspace(&side.id, &[], false).await.unwrap();
         let export = source.export_data(now()).await.unwrap();

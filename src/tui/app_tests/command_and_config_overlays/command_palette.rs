@@ -667,6 +667,14 @@ async fn command_overlay_tab_cycles_from_exact_command_match() {
     assert!(matches!(
         &app.overlay,
         Some(OverlayState::Command { state })
+            if state.input.text == "workspace-delete"
+                && state.highlighted_name() == Some("workspace-delete")
+    ));
+
+    app.handle_overlay_key(key(KeyCode::Tab)).await.unwrap();
+    assert!(matches!(
+        &app.overlay,
+        Some(OverlayState::Command { state })
             if state.input.text == "filter-deleted"
                 && state.highlighted_name() == Some("filter-deleted")
     ));

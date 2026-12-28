@@ -249,8 +249,7 @@ pub(crate) enum WorkspaceSubcommand {
         /// Replacement display name
         new_name: String,
     },
-    /// Delete a workspace, hiding it and its contents everywhere
-    #[command(hide = true)]
+    /// Delete a workspace, hiding it and its contents on every device
     Delete {
         /// Workspace key or name
         workspace: String,

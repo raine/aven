@@ -9,6 +9,11 @@ use crate::db::{get_meta, set_meta};
 /// Ordinary releases retain this baseline, including for local-only databases.
 pub const MAINTAINED_PROTOCOL_BASELINE: u32 = 18;
 
+/// Newest protocol whose operations this build creates. An operation belongs
+/// here only when released apps on every platform can read it, because a device
+/// stops syncing at the first operation it cannot interpret.
+pub(crate) const PRODUCED_PROTOCOL: u32 = 19;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncCompatibilityError {
     pub server_protocol: u32,
@@ -122,8 +127,7 @@ const BASELINE_OPERATIONS: &[&str] = &[
     "stop_recurrence_series",
     "publish_device_label",
 ];
-/// Operations added by protocol 19. Every supported build reads them; a replica
-/// produces them only once its established protocol reaches 19.
+/// Operations added by protocol 19.
 const PROTOCOL_19_OPERATIONS: &[&str] = &["delete_workspace"];
 const STATUSES: &[&str] = &["inbox", "backlog", "todo", "active", "done", "canceled"];
 const PRIORITIES: &[&str] = &["none", "low", "medium", "high", "urgent"];
@@ -303,6 +307,21 @@ mod tests {
         let mut frozen = TASK_FIELDS.to_vec();
         frozen.sort();
         assert_eq!(fields, frozen);
+    }
+
+    #[test]
+    fn operations_newer_than_the_produced_protocol_are_refused() {
+        let payload = serde_json::json!({});
+        validate_operation(PRODUCED_PROTOCOL, "delete_workspace", None, &payload).unwrap();
+        let error =
+            validate_operation(PRODUCED_PROTOCOL, "test_protocol_20", None, &payload).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<SharedOperationCompatibilityError>(),
+            Some(&SharedOperationCompatibilityError {
+                required_protocol: 20,
+                established_protocol: PRODUCED_PROTOCOL,
+            })
+        );
     }
 
     #[tokio::test]

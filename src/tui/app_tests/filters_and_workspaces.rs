@@ -1234,9 +1234,6 @@ async fn sidebar_workspaces_keep_key_order_counts_and_target_after_switching() {
 #[tokio::test]
 async fn workspace_deletion_requires_typed_key_and_falls_back_to_default() {
     let mut app = test_app().await;
-    aven_core::test_support::set_established_protocol(&app.store.database(), 19)
-        .await
-        .unwrap();
     app.store
         .create_workspace("Side".to_string())
         .await
@@ -1317,9 +1314,6 @@ async fn workspace_deletion_requires_typed_key_and_falls_back_to_default() {
 async fn workspace_deletion_elsewhere_switches_to_default_on_refresh() {
     let mut app = test_app().await;
     let database = app.store.database();
-    aven_core::test_support::set_established_protocol(&database, 19)
-        .await
-        .unwrap();
     app.store
         .create_workspace("Side".to_string())
         .await
@@ -1344,7 +1338,7 @@ async fn workspace_deletion_elsewhere_switches_to_default_on_refresh() {
 }
 
 #[tokio::test]
-async fn workspace_deletion_reports_unavailable_and_cancellation() {
+async fn canceling_workspace_deletion_keeps_the_workspace() {
     let mut app = test_app().await;
     app.store
         .create_workspace("Side".to_string())
@@ -1358,20 +1352,6 @@ async fn workspace_deletion_reports_unavailable_and_cancellation() {
         Some("workspace deletion canceled")
     );
 
-    let workspace = app
-        .store
-        .workspaces
-        .iter()
-        .find(|workspace| workspace.key == "side")
-        .cloned()
-        .unwrap();
-    app.submit_delete_workspace_name(workspace, Vec::new(), "side".to_string())
-        .await
-        .unwrap();
-    assert_eq!(toast_severity(&app), Some(ToastSeverity::Error));
-    assert!(
-        toast_message(&app).is_some_and(|message| message.contains("workspace-delete-unavailable"))
-    );
     assert!(
         app.store
             .workspaces
@@ -1382,10 +1362,6 @@ async fn workspace_deletion_reports_unavailable_and_cancellation() {
 
 async fn app_in_deleted_side_workspace() -> App {
     let mut app = test_app().await;
-    let database = app.store.database();
-    aven_core::test_support::set_established_protocol(&database, 19)
-        .await
-        .unwrap();
     app.store
         .create_workspace("Side".to_string())
         .await
