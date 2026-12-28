@@ -62,7 +62,8 @@ add_release() {
 
 # run_installer RELEASE ARGS...: runs the installer with downloads served from
 # RELEASE, as a Linux amd64 glibc 2.39 system with the processes listed in
-# $tmp/processes running.
+# $tmp/processes running. Callers that test its status turn off errexit inside
+# it, so a failed download goes on to run tar without a file, which reads stdin.
 run_installer() {
   local release=$1
   shift
@@ -87,7 +88,7 @@ run_installer() {
     export HOME=$home XDG_DATA_HOME=$data XDG_CONFIG_HOME=$config AVEN_VERSION=v1.2.3 PATH="$bin:$PATH"
     unset AVEN_INSTALL_DIR
     main "$@"
-  )
+  ) </dev/null
 }
 
 expect_refusal() {
