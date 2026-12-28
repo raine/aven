@@ -3,6 +3,11 @@ title: Changelog
 description: Release notes for aven.
 ---
 
+## v0.1.60 (2026-12-28)
+
+- New: Delete a workspace with `aven workspace delete` or `:workspace-delete` in the TUI. This hides the workspace and everything in it on all synced devices, and can't be undone. Update Aven on every device first: versions before 0.1.51, iPhone 1.0.4 and Android 0.3.0 stop syncing when they receive a deletion, and resume once updated. See [what deletion does](https://aventasks.dev/command-reference/#aven-workspace). ([#63](https://github.com/raine/aven/issues/63), [#35](https://github.com/raine/aven/issues/35))
+- UX: When a task ref isn't found, the error names the workspace that was searched and points to the task if it's in another one. `aven edit` also suggests the [`aven move`](https://aventasks.dev/command-reference/#aven-move) command to use. ([#64](https://github.com/raine/aven/issues/64))
+
 ## v0.1.59 (2026-12-27)
 
 - New: Change the built-in keyboard shortcuts of the TUI with `tui.keys` and of Desktop with `desktop.keys` in `config.yaml`. For example, `g j: scope-project` adds a key and `g p: none` removes one. See [TUI keys](https://aventasks.dev/configuration/#tui-keys) and [Desktop keys](https://aventasks.dev/configuration/#desktop-keys). ([#61](https://github.com/raine/aven/issues/61))
