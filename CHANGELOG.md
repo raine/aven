@@ -3,6 +3,14 @@ title: Changelog
 description: Release notes for aven.
 ---
 
+## v0.1.61 (2026-12-28)
+
+- New: The TUI's Add task form has direct keys for the last two fields without one: `Ctrl-o` jumps to Schedule, ready to type, and `Ctrl-y` turns Epic on or off. ([#65](https://github.com/raine/aven/issues/65))
+- New: Change the field keys of the Add task form with `tui.keys` in `config.yaml`. For example, `alt-s: composer-schedule` adds a key and `ctrl-o: none` removes one. See [Composer keys](https://aventasks.dev/configuration/#composer-keys). ([#65](https://github.com/raine/aven/issues/65))
+- UX: Task rows in the TUI show as many labels as fit, instead of only the first one and a count. ([#60](https://github.com/raine/aven/pull/60), [#35](https://github.com/raine/aven/issues/35))
+- UX: On Linux, `Ctrl-v` in the TUI also attaches an image when you've copied its path or `file://` URL, as it already did on macOS. ([#59](https://github.com/raine/aven/pull/59), [#35](https://github.com/raine/aven/issues/35))
+- Fix: Pasting the path of a file that isn't an image into the TUI inserts the path as text instead of attaching the file. Image paths are still attached. ([#59](https://github.com/raine/aven/pull/59), [#35](https://github.com/raine/aven/issues/35))
+
 ## v0.1.60 (2026-12-28)
 
 - New: Delete a workspace with `aven workspace delete` or `:workspace-delete` in the TUI. This hides the workspace and everything in it on all synced devices, and can't be undone. Update Aven on every device first: versions before 0.1.51, iPhone 1.0.4 and Android 0.3.0 stop syncing when they receive a deletion, and resume once updated. See [what deletion does](https://aventasks.dev/command-reference/#aven-workspace). ([#63](https://github.com/raine/aven/issues/63), [#35](https://github.com/raine/aven/issues/35))
