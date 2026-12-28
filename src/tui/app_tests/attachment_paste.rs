@@ -120,15 +120,12 @@ fn crc32(bytes: &[u8]) -> u32 {
 }
 
 #[tokio::test]
-async fn terminal_paste_of_file_path_inserts_text() {
-    for (name, bytes) in [
-        ("photo.png", compressible_png_bytes()),
-        ("notes.txt", b"plain text".to_vec()),
-    ] {
+async fn terminal_paste_of_non_image_path_inserts_text() {
+    for name in ["notes.txt", "notes.png"] {
         let (dir, _pool, mut app) = paste_test_app().await;
         create_and_select_task(&mut app, test_task_draft("paste target")).await;
         let path = dir.path().join(name);
-        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(&path, "plain text").unwrap();
         let path = path.to_str().unwrap();
 
         app.handle_normal_key(KeyCode::Char('a')).await.unwrap();
@@ -154,6 +151,31 @@ async fn terminal_paste_of_file_path_inserts_text() {
         assert!(app.attachment_controller.views().is_empty());
         assert!(app.overlay.is_none());
     }
+}
+
+#[tokio::test]
+async fn terminal_paste_of_image_path_attaches_image() {
+    let (dir, _pool, mut app) = paste_test_app().await;
+    create_and_select_task(&mut app, test_task_draft("paste target")).await;
+    let path = dir.path().join("photo.png");
+    std::fs::write(&path, compressible_png_bytes()).unwrap();
+    let path = path.to_str().unwrap();
+
+    app.handle_normal_key(KeyCode::Char('a')).await.unwrap();
+    app.handle_overlay_key(key(KeyCode::Tab)).await.unwrap();
+    app.dispatch_paste(path).await.unwrap();
+    let Some(OverlayState::AddTask(state)) = app.overlay.as_ref() else {
+        panic!("add task composer should remain open");
+    };
+    assert_eq!(state.description.buffer.lines.join("\n"), "");
+    assert_eq!(app.authoring.add_task_attachments().len(), 1);
+
+    app.overlay = None;
+    app.show_detail(0);
+    app.dispatch_paste(path).await.unwrap();
+    assert_eq!(app.attachment_controller.views().len(), 1);
+    finish_attachment_work(&mut app).await;
+    assert_eq!(app.store.tasks[0].attachments.len(), 1);
 }
 
 #[tokio::test]

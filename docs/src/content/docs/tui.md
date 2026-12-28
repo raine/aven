@@ -143,9 +143,9 @@ Press `Ctrl-n` when the visible title and description contain rough notes, paste
 
 ### Attach images
 
-Copy a PNG, JPEG, GIF, or WebP image, or the path or `file://` URL of an image file, and press `Ctrl-v` to attach it. Pasting through the terminal, or dragging a file in, inserts the path as text. Images remain attached to the draft when validation fails.
+Copy a PNG, JPEG, GIF, or WebP image, or the path or `file://` URL of an image file, and press `Ctrl-v` to attach it. Pasting an image's path through the terminal attaches it too. The path of any other file is inserted as text. Images remain attached to the draft when validation fails.
 
-If the clipboard is unavailable, save the image and attach it with [`aven attachment`](/command-reference/#aven-attachment), which also covers limits and command-line management. See [terminal tips](/tips/) for terminal-specific preview setup and [Configuration](/configuration/#png-optimization) for image optimization.
+If clipboard image paste is unavailable, save the image and paste its path. See [terminal tips](/tips/) for terminal-specific preview setup, [Configuration](/configuration/#png-optimization) for image optimization, and [`aven attachment`](/command-reference/#aven-attachment) for limits and command-line management.
 
 ## Triage and edit tasks
 
