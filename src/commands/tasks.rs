@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use aven_core::choices::TaskSource;
 use aven_core::db::Database;
 use aven_core::metadata::TaskMetadataInput;
@@ -18,7 +18,7 @@ use crate::query::{
     self, MetadataFilter, SortDirection, TaskAvailabilityFilter, TaskFilters, TaskQueryMode,
     TaskSearchQuery, TaskSearchResult, TaskSort,
 };
-use crate::refs::DisplayRefContext;
+use crate::refs::{DisplayRefContext, UnknownTaskRef};
 use crate::render::{KvLine, changed_text, print_json_pretty, quote};
 use crate::task_render::{
     TaskLineJson, build_full_task_report, print_full_task_report, print_task_line_item,
@@ -643,12 +643,32 @@ fn parse_epic_switch(value: Option<String>) -> Result<Option<bool>> {
         .transpose()
 }
 
+/// `edit --workspace` selects where to look, which is easily mistaken for the
+/// destination of a move.
+fn suggest_move(error: anyhow::Error) -> anyhow::Error {
+    let Some(unknown) = error.downcast_ref::<UnknownTaskRef>() else {
+        return error;
+    };
+    let Some(found) = &unknown.elsewhere else {
+        return error;
+    };
+    anyhow!(
+        "{unknown}\nhint \"to move it here: aven --workspace {} move {} --to-workspace {} --project <project>\"",
+        found.workspace,
+        found.display_ref,
+        unknown.workspace
+    )
+}
+
 pub(crate) async fn cmd_edit(
     database: &Database,
     workspace: &Workspace,
     args: TaskEditArgs,
 ) -> Result<()> {
-    let task = database.resolve_task_ref(workspace, &args.task_ref).await?;
+    let task = database
+        .resolve_task_ref(workspace, &args.task_ref)
+        .await
+        .map_err(suggest_move)?;
     let project = if let Some(project) = args.project.as_deref() {
         Some(
             database

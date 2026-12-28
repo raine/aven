@@ -30,6 +30,9 @@ pub(super) const EDIT_EXAMPLES: &str = r#"Examples:
   aven edit APP-7KQ9 --available-at tomorrow --due "next monday"
   aven edit APP-7KQ9 --description-file description.md
 
+--workspace selects the workspace to find the task in. To move a task to another
+workspace, use aven move.
+
 --available-at accepts natural expressions, ISO dates, and ISO timestamps. A
 timestamp without Z or an offset such as +02:00 is local time.
 --due accepts natural date expressions, ISO dates, none, or clear. Each scheduling

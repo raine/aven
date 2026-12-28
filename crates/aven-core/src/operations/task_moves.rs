@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
 use serde_json::to_value;
 use sqlx::{Row, SqliteConnection};
 
@@ -58,12 +58,19 @@ async fn move_tasks_in_transaction(
         source_workspace.id != input.target_workspace.id,
         "error move-same-workspace"
     );
-    let target_project = crate::projects::resolve_existing_project_in_workspace(
+    let target_project = crate::projects::find_project_in_workspace(
         conn,
         &input.target_workspace.id,
         &input.target_project,
     )
-    .await?;
+    .await?
+    .ok_or_else(|| {
+        anyhow!(
+            "error unknown-project input={} workspace={}",
+            input.target_project,
+            input.target_workspace.key
+        )
+    })?;
     let task_ids = expand_and_validate_members(conn, source_workspace, input.task_ids).await?;
     let (dependencies, related, epics) =
         relationship_snapshots(conn, source_workspace, &task_ids).await?;

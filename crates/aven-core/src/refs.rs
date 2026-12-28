@@ -10,6 +10,41 @@ use crate::workspaces::Workspace;
 
 const DISPLAY_SUFFIX_FLOOR: usize = 4;
 
+/// A task ref that matches nothing in the workspace it was looked up in.
+#[derive(Debug, Clone)]
+pub struct UnknownTaskRef {
+    pub input: String,
+    pub workspace: String,
+    /// The task the ref identifies in another workspace, when exactly one does.
+    pub elsewhere: Option<TaskElsewhere>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TaskElsewhere {
+    pub display_ref: String,
+    pub workspace: String,
+}
+
+impl std::fmt::Display for UnknownTaskRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "error unknown-ref input={} workspace={}",
+            self.input, self.workspace
+        )?;
+        if let Some(found) = &self.elsewhere {
+            write!(
+                f,
+                "\nhint \"{} is in workspace {}\"",
+                found.display_ref, found.workspace
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for UnknownTaskRef {}
+
 fn quote(input: &str) -> String {
     serde_json::to_string(input).unwrap_or_else(|_| "\"\"".to_string())
 }
@@ -154,12 +189,12 @@ pub(crate) async fn resolve_task_ref_in_workspace(
     workspace: &Workspace,
     input: &str,
 ) -> Result<Task> {
-    resolve_task_ref_scoped(conn, &workspace.id, input).await
+    resolve_task_ref_scoped(conn, workspace, input).await
 }
 
 async fn resolve_task_ref_scoped(
     conn: &mut SqliteConnection,
-    workspace_id: &WorkspaceId,
+    workspace: &Workspace,
     input: &str,
 ) -> Result<Task> {
     let (hint, suffix) = split_ref(input);
@@ -175,8 +210,8 @@ async fn resolve_task_ref_scoped(
          WHERE t.workspace_id = ? AND t.id LIKE ? || '%'
          ORDER BY t.id",
     )
-    .bind(workspace_id)
-    .bind(suffix)
+    .bind(&workspace.id)
+    .bind(&suffix)
     .fetch_all(&mut *conn)
     .await?;
     let matches = rows
@@ -184,7 +219,13 @@ async fn resolve_task_ref_scoped(
         .map(|row| crate::db::task_from_row(&row))
         .collect::<Result<Vec<_>>>()?;
     if matches.is_empty() {
-        bail!("error unknown-ref input={}", input);
+        let elsewhere = find_task_elsewhere(conn, workspace, hint.as_deref(), &suffix).await?;
+        return Err(UnknownTaskRef {
+            input: input.to_string(),
+            workspace: workspace.key.clone(),
+            elsewhere,
+        }
+        .into());
     }
     if let Some(hint) = hint {
         let hinted: Vec<Task> = matches
@@ -199,7 +240,7 @@ async fn resolve_task_ref_scoped(
     if matches.len() == 1 {
         return Ok(matches[0].clone());
     }
-    let display_refs = DisplayRefContext::for_workspace(conn, workspace_id).await?;
+    let display_refs = DisplayRefContext::for_workspace(conn, &workspace.id).await?;
     let mut message = format!("error ambiguous-ref input={input}");
     for task in matches {
         message.push_str(&format!(
@@ -210,6 +251,38 @@ async fn resolve_task_ref_scoped(
     }
     message.push_str("\nhint \"retry with longer ref\"");
     bail!(message);
+}
+
+async fn find_task_elsewhere(
+    conn: &mut SqliteConnection,
+    workspace: &Workspace,
+    prefix: Option<&str>,
+    suffix: &str,
+) -> Result<Option<TaskElsewhere>> {
+    let mut matches: Vec<(TaskId, WorkspaceId, String, String)> = sqlx::query_as(
+        "SELECT t.id, w.id, w.key, p.prefix
+         FROM tasks t
+         JOIN workspaces w ON w.id = t.workspace_id
+         JOIN projects p ON p.workspace_id = t.workspace_id AND p.id = t.project_id
+         WHERE t.workspace_id != ? AND w.archived = 0 AND t.id LIKE ? || '%'",
+    )
+    .bind(&workspace.id)
+    .bind(suffix)
+    .fetch_all(&mut *conn)
+    .await?;
+    if matches.len() > 1
+        && let Some(prefix) = prefix
+    {
+        matches.retain(|(_, _, _, found)| found.eq_ignore_ascii_case(prefix));
+    }
+    let [(task_id, workspace_id, workspace_key, project_prefix)] = matches.as_slice() else {
+        return Ok(None);
+    };
+    let display_refs = DisplayRefContext::for_workspace(conn, workspace_id).await?;
+    Ok(Some(TaskElsewhere {
+        display_ref: display_refs.display_ref_for_id(workspace_id, project_prefix, task_id),
+        workspace: workspace_key.clone(),
+    }))
 }
 
 fn split_ref(input: &str) -> (Option<String>, String) {

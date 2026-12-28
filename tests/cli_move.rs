@@ -1,6 +1,6 @@
 mod common;
 
-use common::{TestEnv, contains_all, extract_ref, fail, ok};
+use common::{TestEnv, contains_all, contains_none, extract_ref, fail, ok};
 
 #[test]
 fn move_preserves_task_identity_and_associated_data() {
@@ -142,7 +142,45 @@ fn missing_target_project_rolls_back_without_moving_the_task() {
             "Missing",
         ],
     ));
-    contains_all(&error, &["error unknown-project", "input=Missing"]);
+    contains_all(
+        &error,
+        &["error unknown-project input=Missing workspace=target"],
+    );
     let source = ok(env.aven(&db, ["--workspace", "source", "show", &task_ref]));
     contains_all(&source, &["Stay put"]);
+}
+
+#[test]
+fn unknown_ref_names_the_workspace_that_has_the_task() {
+    let env = TestEnv::new();
+    let db = env.db("ref-elsewhere.sqlite");
+    ok(env.aven(&db, ["workspace", "create", "Source"]));
+    ok(env.aven(&db, ["workspace", "create", "Target"]));
+    ok(env.aven(&db, ["--workspace", "source", "project", "create", "app"]));
+    let task_ref = extract_ref(&ok(env.aven(
+        &db,
+        [
+            "--workspace",
+            "source",
+            "add",
+            "Elsewhere",
+            "--project",
+            "app",
+        ],
+    )));
+    let unknown = format!("error unknown-ref input={task_ref} workspace=target");
+    let location = format!("{task_ref} is in workspace source");
+    let suggestion =
+        format!("aven --workspace source move {task_ref} --to-workspace target --project");
+
+    let edit = fail(env.aven(&db, ["edit", &task_ref, "--workspace", "target"]));
+    contains_all(&edit, &[&unknown, &location, &suggestion]);
+
+    let show = fail(env.aven(&db, ["show", &task_ref, "--workspace", "target"]));
+    contains_all(&show, &[&unknown, &location]);
+    contains_none(&show, &["--to-workspace"]);
+
+    let missing = fail(env.aven(&db, ["edit", "APP-ZZZZZZZZ", "--workspace", "target"]));
+    contains_all(&missing, &["error unknown-ref input=APP-ZZZZZZZZ"]);
+    contains_none(&missing, &["hint"]);
 }

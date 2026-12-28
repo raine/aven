@@ -531,6 +531,9 @@ Update fields on one task.
 aven edit <task-ref> [options]
 ```
 
+`--workspace` selects the workspace to find the task in. To move a task to
+another workspace, use [`aven move`](#aven-move).
+
 | Option | Description |
 | --- | --- |
 | `--title <title>` | Replace the title. |

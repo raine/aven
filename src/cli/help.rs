@@ -210,7 +210,7 @@ fn render_options_section(help: &mut String) {
             paint("--workspace", LITERAL_STYLE),
             paint("<WORKSPACE>", PLACEHOLDER_STYLE)
         ),
-        "Use a specific workspace by name or key",
+        "Run in this workspace, by name or key",
         width,
     );
     render_row(
