@@ -30,6 +30,10 @@ patch. The helper writes the dated section in the release commit. Without
 `--notes`, it can promote an existing `## Unreleased` section unchanged
 and miss later commits.
 
+Run `checkle run cargo-deny` before proposing the release. CI fails on new
+security advisories, and neither `just check-full` nor `just pre-merge` runs
+this check.
+
 ## Publish the binary and libraries
 
 `just release` bumps the binary version and creates the GitHub release tag using
@@ -54,3 +58,33 @@ Library crates remain publishable independently of the binary. For each release:
 `aven-mobile` consumes `aven-core` (and transitively `aven-protocol`) from pinned
 Git revisions. `aven-cloud` also consumes `aven-protocol` and `aven-ai-contract`
 from Git. Keep library versions and APIs compatible with their consumers.
+
+## Finish a release without GitHub's macOS runners
+
+GitHub cancels a macOS job that gets no runner within about 15 minutes. One
+missing build skips signing, the GitHub release, Homebrew, Nix and the
+container. `gh run rerun <run-id> --failed` keeps the finished builds, but only
+works once the whole run has ended.
+
+If retries keep getting cancelled, finish on an Apple silicon Mac:
+
+1. Check out the tag in a temporary worktree. Build the missing target with the
+   toolchain and settings from the `build` job in `release.yml`, including
+   `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`. Desktop also needs
+   `MACOSX_DEPLOYMENT_TARGET=13.0`.
+2. Download the finished builds with `gh run download <run-id>`.
+3. Repeat every step of the `sign-macos` job for all four macOS builds.
+   `scripts/sign-macos-release` and `scripts/notarize-macos-release` expect the
+   CI secrets. Locally, run the same `codesign` commands with the Developer ID
+   Application identity in the login keychain, and `notarytool submit` with
+   `--keychain-profile chasm-notary`.
+4. Run `scripts/assemble-nix-release`. Compare the file names with the previous
+   release, then upload everything to a draft GitHub release and publish it.
+5. Generate the formula and cask with `scripts/homebrew-formula` and
+   `scripts/homebrew-cask`, and push them to `raine/homebrew-aven`.
+6. Run the `container-verify`, `container-publish` and `nix-verify` steps from a
+   temporary branch whose only workflow checks out the tag and downloads the
+   published Linux packages. Delete the branch afterwards.
+
+Then delete the failed Release run. Re-running it would replace the published
+files and break the Homebrew and Nix checksums until it finished.
