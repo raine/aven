@@ -154,7 +154,7 @@ fn ollama_stub(
     let handle = thread::spawn(move || {
         let mut requests = Vec::new();
         for message in replies {
-            let (mut stream, _) = upstream.accept().unwrap();
+            let mut stream = accept_post(&upstream);
             let request = read_http_request(&mut stream);
             let split = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
             let request: serde_json::Value = serde_json::from_slice(&request[split..]).unwrap();
@@ -527,7 +527,7 @@ async fn synthetic_json_schema_completion_uses_the_generic_service() {
     let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
     let upstream_addr = upstream.local_addr().unwrap();
     let stub = thread::spawn(move || {
-        let (mut stream, _) = upstream.accept().unwrap();
+        let mut stream = accept_post(&upstream);
         let request = read_http_request(&mut stream);
         let request_text = String::from_utf8_lossy(&request);
         assert!(request_text.starts_with("POST /api/chat "));
@@ -621,6 +621,18 @@ async fn ai_requires_a_device_credential_even_on_loopback() {
     drop(server);
 }
 
+/// Accepts the next POST, dropping other connections: port scanners on the
+/// machine, such as chasm's preview detection, also probe new listeners.
+fn accept_post(listener: &TcpListener) -> std::net::TcpStream {
+    loop {
+        let (stream, _) = listener.accept().unwrap();
+        let mut first = [0];
+        if matches!(stream.peek(&mut first), Ok(1)) && first == *b"P" {
+            return stream;
+        }
+    }
+}
+
 fn read_http_request(stream: &mut std::net::TcpStream) -> Vec<u8> {
     let mut request = Vec::new();
     let mut buffer = [0u8; 4096];
@@ -661,7 +673,7 @@ async fn agent_turn_replays_native_calls_and_named_results_without_logging_conte
     let upstream_addr = upstream.local_addr().unwrap();
     let stub = thread::spawn(move || {
         for round in 0..2 {
-            let (mut stream, _) = upstream.accept().unwrap();
+            let mut stream = accept_post(&upstream);
             stream
                 .set_read_timeout(Some(std::time::Duration::from_secs(10)))
                 .unwrap();

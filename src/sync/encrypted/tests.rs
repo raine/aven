@@ -899,6 +899,18 @@ async fn cli_ai_status_asks_the_running_server_as_this_device() {
     assert_eq!(ai_status(&a).await["state"], "unreachable");
 }
 
+/// Accepts the next POST, dropping other connections: port scanners on the
+/// machine, such as chasm's preview detection, also probe new listeners.
+fn accept_post(listener: &std::net::TcpListener) -> std::net::TcpStream {
+    loop {
+        let (stream, _) = listener.accept().unwrap();
+        let mut first = [0];
+        if matches!(stream.peek(&mut first), Ok(1)) && first == *b"P" {
+            return stream;
+        }
+    }
+}
+
 /// Serves one canned Ollama chat reply per connection, in order.
 fn ollama_stub(replies: Vec<serde_json::Value>) -> (String, std::thread::JoinHandle<()>) {
     use std::io::{BufRead as _, Read as _};
@@ -906,7 +918,7 @@ fn ollama_stub(replies: Vec<serde_json::Value>) -> (String, std::thread::JoinHan
     let endpoint = format!("http://{}", upstream.local_addr().unwrap());
     let handle = std::thread::spawn(move || {
         for message in replies {
-            let (stream, _) = upstream.accept().unwrap();
+            let stream = accept_post(&upstream);
             let mut reader = std::io::BufReader::new(stream);
             let mut length = 0;
             loop {
