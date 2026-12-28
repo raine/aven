@@ -2,6 +2,7 @@ mod action;
 mod catalog;
 mod command_catalog;
 mod command_query;
+mod composer_keys;
 mod key_remap;
 mod lookup;
 mod session;
@@ -23,6 +24,7 @@ pub(crate) use self::command_catalog::{
 pub(crate) use self::command_query::{
     CommandAvailability, CommandCandidate, CommandDisabled, CommandQuery, command_availability,
 };
+pub(crate) use self::composer_keys::ComposerKeys;
 #[cfg(test)]
 pub(crate) use self::lookup::{ShortcutLookup, resolve_shortcut_for, resolve_shortcut_in_for};
 pub(crate) use self::lookup::{key_label, shortcut_label};

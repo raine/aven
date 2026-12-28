@@ -2489,3 +2489,42 @@ async fn config_recovery_remains_visible_below_main_tui_minimum_size() {
     assert!(large.contains("manual recovery"));
     assert!(!large.contains("Enlarge the terminal"));
 }
+
+#[tokio::test]
+async fn schedule_and_epic_keys_work_while_typing() {
+    let ctrl = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+    for focus in [AddTaskStep::Title, AddTaskStep::Description] {
+        let mut app = test_app().await;
+        app.handle_normal_key(KeyCode::Char('a')).await.unwrap();
+        type_chars(&mut app, "Write docs").await;
+        if focus == AddTaskStep::Description {
+            app.handle_overlay_key(key(KeyCode::Tab)).await.unwrap();
+        }
+
+        app.dispatch_key(ctrl('y'), (80, 24).into()).await.unwrap();
+        assert!(matches!(
+            &app.overlay,
+            Some(OverlayState::AddTask(state))
+                if state.is_epic
+                    && state.focus == focus
+                    && state.mode == AddTaskMode::Compose
+                    && state.title.as_str() == "Write docs"
+        ));
+        app.dispatch_key(ctrl('y'), (80, 24).into()).await.unwrap();
+        assert!(matches!(
+            &app.overlay,
+            Some(OverlayState::AddTask(state)) if !state.is_epic
+        ));
+
+        app.dispatch_key(ctrl('o'), (80, 24).into()).await.unwrap();
+        type_chars(&mut app, "tomorrow").await;
+        assert!(matches!(
+            &app.overlay,
+            Some(OverlayState::AddTask(state))
+                if state.focus == AddTaskStep::Schedule
+                    && state.mode == AddTaskMode::Compose
+                    && state.schedule_input.as_str() == "tomorrow"
+                    && state.title.as_str() == "Write docs"
+        ));
+    }
+}

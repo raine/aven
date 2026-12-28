@@ -295,6 +295,10 @@ impl CommandCatalog {
         &self.built_in.problems
     }
 
+    pub(crate) fn composer_keys(&self) -> &super::ComposerKeys {
+        &self.built_in.composer
+    }
+
     pub(crate) fn custom(&self, id: usize) -> Option<&CustomTuiCommandConfig> {
         self.custom.get(id).map(|command| &command.config)
     }

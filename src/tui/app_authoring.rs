@@ -806,6 +806,28 @@ impl App {
         Ok(Some(overlay))
     }
 
+    /// Handles a field's key. Only Schedule takes focus, since it is typed in
+    /// place; the other fields leave the cursor where it was.
+    fn activate_add_task_field(&mut self, field: AddTaskStep) {
+        match field {
+            AddTaskStep::Status => self.pending_shortcut.begin_add_task_status_prefix(),
+            AddTaskStep::Priority => self.pending_shortcut.begin_add_task_priority_prefix(),
+            _ => {
+                let Some(OverlayState::AddTask(state)) = self.overlay.as_mut() else {
+                    return;
+                };
+                let return_focus = std::mem::replace(&mut state.focus, field);
+                if field == AddTaskStep::Schedule {
+                    return;
+                }
+                self.open_focused_add_task_control();
+                if let Some(OverlayState::AddTask(state)) = self.overlay.as_mut() {
+                    state.focus = return_focus;
+                }
+            }
+        }
+    }
+
     pub(super) async fn handle_add_task_overlay_tail(
         &mut self,
         key: KeyEvent,
@@ -819,46 +841,9 @@ impl App {
                 self.overlay = Some(overlay);
                 return Ok(None);
             }
-            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('p') {
-                let return_focus = state.focus;
+            if let Some(field) = self.command_catalog.composer_keys().field(key) {
                 self.overlay = Some(overlay);
-                if let Some(crate::tui::overlay::OverlayState::AddTask(state)) =
-                    self.overlay.as_mut()
-                {
-                    state.focus = AddTaskStep::Project;
-                }
-                self.open_focused_add_task_control();
-                if let Some(crate::tui::overlay::OverlayState::AddTask(state)) =
-                    self.overlay.as_mut()
-                {
-                    state.focus = return_focus;
-                }
-                return Ok(None);
-            }
-            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('l') {
-                let return_focus = state.focus;
-                self.overlay = Some(overlay);
-                if let Some(crate::tui::overlay::OverlayState::AddTask(state)) =
-                    self.overlay.as_mut()
-                {
-                    state.focus = AddTaskStep::Labels;
-                }
-                self.open_focused_add_task_control();
-                if let Some(crate::tui::overlay::OverlayState::AddTask(state)) =
-                    self.overlay.as_mut()
-                {
-                    state.focus = return_focus;
-                }
-                return Ok(None);
-            }
-            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('r') {
-                self.pending_shortcut.begin_add_task_priority_prefix();
-                self.overlay = Some(overlay);
-                return Ok(None);
-            }
-            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('t') {
-                self.pending_shortcut.begin_add_task_status_prefix();
-                self.overlay = Some(overlay);
+                self.activate_add_task_field(field);
                 return Ok(None);
             }
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('n') {

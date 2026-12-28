@@ -2,6 +2,7 @@ use super::*;
 use crate::query::SyncHistoryStats;
 use crate::tui::authoring::{AddTaskStep, PendingTaskAttachmentSummary};
 use crate::tui::config_overlay::DATABASE_STATS_TITLE;
+use crate::tui::event::ComposerKeys;
 use crate::tui::overlay::{
     AddTaskAttachmentsView, AddTaskMode, AddTaskView, ConfirmView, LineEdit, MultilineInputKind,
     MultilineInputMode, MultilineInputView, OverlayState, OverlayView, PairingOverlay,
@@ -218,6 +219,7 @@ fn add_task_view() -> AddTaskView<'static> {
         title_error: false,
         status_prefix_active: false,
         priority_prefix_active: false,
+        composer_keys: borrow_value(ComposerKeys::default()),
     }
 }
 

@@ -411,6 +411,7 @@ impl App {
                     syncing: self.sync.started_at(),
                     status_prefix_active: self.pending_shortcut.has_add_task_status_prefix(),
                     priority_prefix_active: self.pending_shortcut.has_add_task_priority_prefix(),
+                    composer_keys: self.command_catalog.composer_keys(),
                 },
             )
         });
@@ -523,6 +524,7 @@ impl App {
                     syncing: self.sync.started_at(),
                     status_prefix_active: self.pending_shortcut.has_add_task_status_prefix(),
                     priority_prefix_active: self.pending_shortcut.has_add_task_priority_prefix(),
+                    composer_keys: self.command_catalog.composer_keys(),
                 },
             )
         });

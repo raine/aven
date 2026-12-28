@@ -122,6 +122,20 @@ Press `a` to open the task composer. Project, status, priority, labels, availabi
 
 Press `Ctrl-s` to create the task from any field, or `Ctrl-Enter` in terminals that support it. `Enter` creates from the title, opens pickers on metadata fields, and adds a newline in the description. Text fields support `Alt-Left` and `Alt-Right` to move by word and `Alt-Backspace` to delete one.
 
+Each field above the title has a key that works from anywhere in the form:
+
+| Key | Field | Command |
+| --- | --- | --- |
+| `Ctrl-p` | Project | `composer-project` |
+| `Ctrl-t` | Status | `composer-status` |
+| `Ctrl-r` | Priority | `composer-priority` |
+| `Ctrl-l` | Labels | `composer-labels` |
+| `Ctrl-o` | Schedule, ready to type | `composer-schedule` |
+| `Ctrl-y` | Epic, on or off | `composer-epic` |
+
+To change these keys, use the names in the Command column with
+[`tui.keys`](/configuration/#composer-keys).
+
 In the label picker, typing filters existing labels. If the name is new, a `+ create` row appears below the matches. Use `↑` or `↓` to highlight it, then `Enter`, `Space`, or `Tab` to create and select the label. The best existing match stays highlighted by default.
 
 Press `Ctrl-g` to create the task and start another with the same project, status, priority, and labels. It isn't available for repeating tasks.

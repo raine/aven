@@ -18,6 +18,7 @@ use super::shared::viewport_start_for_cursor;
 use super::tag_combobox::tag_combobox_lines_with_viewport;
 use crate::task_render::human_file_size;
 use crate::tui::authoring::AddTaskStep;
+use crate::tui::event::ComposerKeys;
 use crate::tui::overlay::{
     AddTaskMode, AddTaskView, ConfirmView, PickerKind, PickerView, ScheduleEditorField,
     ScheduleEditorMode, ScheduleEditorState, TagComboboxView,
@@ -424,14 +425,16 @@ fn add_task_metadata_lines(theme: &Theme, state: &AddTaskView, width: u16) -> Ve
             "Project",
             &state.project,
             state.focus,
+            state.composer_keys,
         ),
-        status_metadata_field(theme, &state.status, state.status_automatic, state.focus),
+        status_metadata_field(theme, state),
         metadata_field(
             theme,
             AddTaskStep::Priority,
             "Priority",
             &state.priority,
             state.focus,
+            state.composer_keys,
         ),
         metadata_field(
             theme,
@@ -439,6 +442,7 @@ fn add_task_metadata_lines(theme: &Theme, state: &AddTaskView, width: u16) -> Ve
             "Labels",
             &labels_display(state.labels),
             state.focus,
+            state.composer_keys,
         ),
         schedule_metadata_field(theme, state),
         metadata_field(
@@ -447,6 +451,7 @@ fn add_task_metadata_lines(theme: &Theme, state: &AddTaskView, width: u16) -> Ve
             "Epic",
             if state.is_epic { "yes" } else { "no" },
             state.focus,
+            state.composer_keys,
         ),
     ];
     if width >= 80 {
@@ -462,14 +467,16 @@ fn add_task_metadata_lines(theme: &Theme, state: &AddTaskView, width: u16) -> Ve
     }
 }
 
-fn status_metadata_field(
-    theme: &Theme,
-    status: &str,
-    automatic: bool,
-    focus: AddTaskStep,
-) -> Line<'static> {
-    let mut line = metadata_field(theme, AddTaskStep::Status, "Status", status, focus);
-    if automatic {
+fn status_metadata_field(theme: &Theme, state: &AddTaskView) -> Line<'static> {
+    let mut line = metadata_field(
+        theme,
+        AddTaskStep::Status,
+        "Status",
+        &state.status,
+        state.focus,
+        state.composer_keys,
+    );
+    if state.status_automatic {
         line.spans.push(Span::styled(" (auto)", theme.muted()));
     }
     line
@@ -486,6 +493,7 @@ fn schedule_metadata_field(theme: &Theme, state: &AddTaskView) -> Line<'static> 
             &state.schedule_input
         },
         state.focus,
+        state.composer_keys,
     );
     if state.focus == AddTaskStep::Schedule && !state.editing_template {
         line.spans.pop();
@@ -509,23 +517,14 @@ pub(in crate::tui::ui) fn metadata_field(
     label: &str,
     value: &str,
     focus: AddTaskStep,
+    keys: &ComposerKeys,
 ) -> Line<'static> {
     let marker = if field == focus { "▶ " } else { "  " };
-    let shortcut = match field {
-        AddTaskStep::Project => "^P ",
-        AddTaskStep::Status => "^T ",
-        AddTaskStep::Priority => "^R ",
-        AddTaskStep::Labels => "^L ",
-        AddTaskStep::Epic => "",
-        AddTaskStep::Schedule | AddTaskStep::RepeatRule => "   ",
-        AddTaskStep::AvailableAt | AddTaskStep::RepeatAt => "^A ",
-        AddTaskStep::Due | AddTaskStep::RepeatDue => "^U ",
-        _ => "   ",
-    };
+    let shortcut = keys.label(field).unwrap_or_default();
     let mut spans = vec![
         Span::styled(marker, Style::new().fg(theme.fg)),
         Span::styled(
-            shortcut,
+            format!("{shortcut:<2} "),
             Style::new().fg(theme.fg).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
@@ -647,7 +646,10 @@ const COMPOSER_HELP_TOPICS: &[(&str, &str)] = &[
         "time each occurrence appears; empty = start of day",
     ),
     ("Repeat Due", "same day or no due date"),
-    ("Ctrl-p/t/r/l", "jump to other metadata fields"),
+    (
+        "Field keys",
+        "shown beside each field; change with tui.keys",
+    ),
     ("Ctrl-Enter / Ctrl-s", "create from any field"),
     ("Ctrl-n", "create with AI"),
     ("Images", "Left/Right select; D removes selected image"),

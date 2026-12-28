@@ -483,8 +483,27 @@ Hints, help, and the palette show the keys in effect. An entry with an unknown
 command or an invalid key is ignored, and the TUI lists the ignored entries at
 startup. Restart the TUI after editing.
 
-Keys inside text fields, dialogs, pickers, the composer, and triage and conflict
-review cannot be changed.
+### Composer keys
+
+`tui.keys` also changes the keys that reach the fields of the task composer:
+
+```yaml
+tui:
+  keys:
+    alt-s: composer-schedule
+    ctrl-o: none
+```
+
+These commands are not in the `:` palette. [Capture tasks](/tui/#capture-tasks)
+lists their names and default keys.
+
+- Write a key as `ctrl-` or `alt-` with one character. On macOS, `alt-` keys need
+  a terminal that sends Option as Alt.
+- Binding a key replaces its text editing action in the composer.
+- `ctrl-c`, `ctrl-g`, `ctrl-n`, `ctrl-s`, `ctrl-v`, and `ctrl-x` are reserved.
+
+Other keys inside the composer, text fields, dialogs, pickers, and triage and
+conflict review cannot be changed.
 
 ## Desktop keys
 

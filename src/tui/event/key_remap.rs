@@ -9,9 +9,10 @@ use super::command_catalog::{
     CommandCatalog, RoutingDomain, RuntimeCustomCommand, RuntimeKeySequence, binding_active,
     focus_policy_compatible, parse_key_sequence,
 };
+use super::composer_keys::{ComposerKeys, is_composer_entry};
 use super::{BuiltInCommand, COMMANDS, CommandContext, shortcut_label};
 
-const UNBIND: &str = "none";
+pub(super) const UNBIND: &str = "none";
 
 /// The keys in effect for one built-in command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +58,7 @@ impl BuiltInKeys {
 pub(super) struct RemappedKeys {
     /// Parallel to `COMMANDS`.
     pub(super) commands: Vec<BuiltInKeys>,
+    pub(super) composer: ComposerKeys,
     /// Sequences set to `none`.
     pub(super) unbound: Vec<Vec<KeyCode>>,
     /// Ignored entries, one line each.
@@ -75,8 +77,12 @@ pub(super) fn remap_built_in_keys(
     custom: &[RuntimeCustomCommand],
 ) -> RemappedKeys {
     let mut problems = keys.problems.clone();
+    let composer = ComposerKeys::from_config(keys, &mut problems);
     let mut entries = Vec::<Entry>::new();
     for entry in &keys.entries {
+        if is_composer_entry(&entry.key, &entry.command) {
+            continue;
+        }
         match parse_entry(&entry.key, &entry.command) {
             Err(reason) => problems.push(format!("`{}`: {reason}", entry.key)),
             // An unbound key can be bound again, so only two bindings conflict.
@@ -146,6 +152,7 @@ pub(super) fn remap_built_in_keys(
     }
     RemappedKeys {
         commands,
+        composer,
         unbound,
         problems,
     }

@@ -359,6 +359,7 @@ fn add_task_metadata_values_use_shared_styles() {
         "Project",
         "aven",
         AddTaskStep::Title,
+        &ComposerKeys::default(),
     );
     assert_eq!(project.to_string(), "  ^P Project: ● aven");
     assert_eq!(
@@ -372,6 +373,7 @@ fn add_task_metadata_values_use_shared_styles() {
         "Status",
         "active",
         AddTaskStep::Title,
+        &ComposerKeys::default(),
     );
     assert_eq!(status.to_string(), "  ^T Status: ● active");
     assert_eq!(status.spans[3].style.fg, Theme::dark().status("active").fg);
@@ -382,6 +384,7 @@ fn add_task_metadata_values_use_shared_styles() {
         "Priority",
         "medium",
         AddTaskStep::Title,
+        &ComposerKeys::default(),
     );
     assert_eq!(priority.to_string(), "  ^R Priority: \u{f08bd} med");
     assert_eq!(
@@ -389,15 +392,6 @@ fn add_task_metadata_values_use_shared_styles() {
         Theme::dark().priority("medium").fg
     );
     assert!(!priority.to_string().contains('['));
-
-    let availability = metadata_field(
-        &Theme::dark(),
-        AddTaskStep::AvailableAt,
-        "Available",
-        "Now",
-        AddTaskStep::Title,
-    );
-    assert_eq!(availability.to_string(), "  ^A Available: Now");
 }
 
 #[test]
@@ -429,7 +423,7 @@ fn add_task_wide_medium_and_narrow_layouts_keep_every_field() {
             rendered.contains("▶ ^L Labels"),
             "missing focus cue at {width}x{height}"
         );
-        for shortcut in ["^P", "^T", "^R", "^L"] {
+        for shortcut in ["^P", "^T", "^R", "^L", "^O", "^Y"] {
             assert!(
                 rendered.contains(shortcut),
                 "missing {shortcut} at {width}x{height}"

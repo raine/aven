@@ -206,6 +206,7 @@ pub(crate) struct AddTaskView<'a> {
     pub(crate) title_error: bool,
     pub(crate) status_prefix_active: bool,
     pub(crate) priority_prefix_active: bool,
+    pub(crate) composer_keys: &'a crate::tui::event::ComposerKeys,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -499,6 +500,7 @@ pub(crate) struct OverlayViewContext<'a> {
     pub(crate) syncing: Option<std::time::Instant>,
     pub(crate) status_prefix_active: bool,
     pub(crate) priority_prefix_active: bool,
+    pub(crate) composer_keys: &'a crate::tui::event::ComposerKeys,
 }
 
 impl<'a> OverlayView<'a> {
@@ -594,6 +596,7 @@ impl<'a> OverlayView<'a> {
                 title_error: state.title_error,
                 status_prefix_active: context.status_prefix_active,
                 priority_prefix_active: context.priority_prefix_active,
+                composer_keys: context.composer_keys,
             })),
             ProjectEdit(state) => Self::ProjectEdit(state),
             TextInput(state) => Self::TextInput(TextInputView::from_state(state)),
@@ -652,6 +655,7 @@ mod tests {
         ));
         let sync_status = TuiSyncStatus::default();
         let sync_activity = crate::tui::sync_operations::SyncActivity::default();
+        let composer_keys = crate::tui::event::ComposerKeys::default();
         let picker = OverlayView::project(
             &state,
             OverlayViewContext {
@@ -660,6 +664,7 @@ mod tests {
                 syncing: None,
                 status_prefix_active: false,
                 priority_prefix_active: false,
+                composer_keys: &composer_keys,
             },
         );
 
@@ -694,6 +699,7 @@ mod tests {
             });
             let sync_status = TuiSyncStatus::default();
             let sync_activity = crate::tui::sync_operations::SyncActivity::default();
+            let composer_keys = crate::tui::event::ComposerKeys::default();
             let picker = OverlayView::project(
                 &state,
                 OverlayViewContext {
@@ -702,6 +708,7 @@ mod tests {
                     syncing: None,
                     status_prefix_active: false,
                     priority_prefix_active: false,
+                    composer_keys: &composer_keys,
                 },
             );
             assert!(matches!(

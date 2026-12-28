@@ -236,3 +236,42 @@ async fn recurring_detail_does_not_point_to_an_unbound_enter() {
         Some("Status applies to occurrence tasks")
     );
 }
+
+#[tokio::test]
+async fn composer_field_keys_follow_the_configuration() {
+    let mut app = test_app().await;
+    remap(
+        &mut app,
+        "    alt-s: composer-schedule\n    ctrl-t: composer-epic\n    ctrl-y: none\n",
+    );
+    app.report_key_problems();
+    assert!(app.overlay.is_none());
+    press(&mut app, "a").await;
+
+    let rows = screen_rows(&mut app, 120, 40);
+    assert!(row_with(&rows, "Schedule:").contains("Alt-s Schedule:"));
+    assert!(row_with(&rows, "Epic:").contains("^T Epic:"));
+    assert!(!row_with(&rows, "Status:").contains("^T"));
+
+    let held = |ch, modifiers| KeyEvent::new(KeyCode::Char(ch), modifiers);
+    let size = ratatui::layout::Size::new(120, 40);
+    for (event, epic) in [
+        (held('y', KeyModifiers::CONTROL), false),
+        (held('t', KeyModifiers::CONTROL), true),
+    ] {
+        app.dispatch_key(event, size).await.unwrap();
+        assert!(app.pending_shortcut.is_empty());
+        assert!(matches!(
+            &app.overlay,
+            Some(OverlayState::AddTask(state)) if state.is_epic == epic
+        ));
+    }
+    app.dispatch_key(held('s', KeyModifiers::ALT), size)
+        .await
+        .unwrap();
+    press(&mut app, "m o n d a y").await;
+    assert!(matches!(
+        &app.overlay,
+        Some(OverlayState::AddTask(state)) if state.schedule_input.as_str() == "monday"
+    ));
+}

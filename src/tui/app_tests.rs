@@ -446,6 +446,7 @@ fn picker_row_click(app: &App, visible_row: u16, size: ratatui::layout::Size) ->
             syncing: app.sync.started_at(),
             status_prefix_active: false,
             priority_prefix_active: false,
+            composer_keys: app.command_catalog.composer_keys(),
         },
     ) {
         OverlayView::Picker(view) => {
