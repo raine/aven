@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Runs a check that couldn't run on the Linux worker, and says so after its
+# output, where a reader of only the last lines sees it.
+set -uo pipefail
+
+status=0
+"$@" || status=$?
+echo "NOT ON THE LINUX WORKER: this check ran on $(hostname -s) ($(uname -s))" >&2
+exit "$status"

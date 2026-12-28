@@ -24,8 +24,15 @@ _portable-check name *args:
             *) exec checkle run "$@" ;;
         esac
     }
-    if [[ ${RROUTE:-auto} == 0 || ${RROUTE_SIDE:-} == local || ${RROUTE_SIDE:-} == remote ]]; then
+    if [[ ${RROUTE:-auto} == 0 || ${RROUTE_SIDE:-} == remote ]]; then
         run_local "$@"
+    fi
+    if [[ ${RROUTE_SIDE:-} == local ]]; then
+        if [[ ${RROUTE_HOST+x} ]]; then
+            run_local "$@"
+        fi
+        # Without RROUTE_HOST, an enclosing `rroute exec` never tried the worker.
+        unset RROUTE_SIDE
     fi
     has_alias() {
         local host
@@ -199,9 +206,10 @@ linux-desktop-install:
         update-desktop-database -q "$data/applications" || true
     fi
 
-# Test generic locking, hook isolation and worktree setup
+# Test generic locking, check routing, hook isolation and worktree setup
 public-tooling-test:
     scripts/test-process-lock
+    scripts/test-check-routing
     scripts/test-pre-commit
     scripts/test-sqlx-check-if-needed
     scripts/test-workmux-environment

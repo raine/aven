@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Tests where the justfile's checks run, with a fake ssh and rroute.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+cat >"$work/ssh" <<'FAKE'
+#!/usr/bin/env bash
+# Stands in for `ssh -G ALIAS`, which echoes a name it has no entry for.
+if [[ -n ${ALIASES-} ]]; then echo "hostname 192.0.2.1"; else echo "hostname $2"; fi
+FAKE
+cat >"$work/rroute" <<'FAKE'
+#!/usr/bin/env bash
+echo "worker host=${RROUTE_HOST-} side=${RROUTE_SIDE-}"
+FAKE
+chmod +x "$work/ssh" "$work/rroute"
+export PATH=$work:$PATH
+unset RROUTE RROUTE_HOST RROUTE_SIDE RROUTE_WAKE_RELAY
+
+expect() {
+    local name=$1 want=$2 got
+    shift 2
+    got=$(env "$@" just _portable-check rust --command echo here 2>&1) || true
+    if [[ $got != "$want" ]]; then
+        printf 'check routing: %s\n  want: %s\n  got:  %s\n' "$name" "$want" "$got" >&2
+        exit 1
+    fi
+}
+
+worker='worker host=cachy-remote side='
+expect "uses the worker's alias" "$worker" ALIASES=1
+expect "an rroute exec without a host doesn't keep the check here" "$worker" ALIASES=1 RROUTE_SIDE=local
+expect "an rroute exec that fell back isn't routed again" here ALIASES=1 RROUTE_SIDE=local RROUTE_HOST=other
+expect "uses RROUTE_HOST" "worker host=other side=" RROUTE_HOST=other
+expect "RROUTE=0 runs here" here ALIASES=1 RROUTE=0
+expect "RROUTE=0 runs here inside rroute exec" here ALIASES=1 RROUTE=0 RROUTE_SIDE=local
+expect "a routed check runs in place" here ALIASES=1 RROUTE_SIDE=remote
+expect "an empty RROUTE_HOST runs here" here ALIASES=1 RROUTE_HOST=
+expect "no worker runs here" here RROUTE_SIDE=local
+
+status=0
+got=$(scripts/local-fallback bash -c 'echo ran; exit 7' 2>&1) || status=$?
+if [[ $status != 7 || $got != ran$'\n'"NOT ON THE LINUX WORKER: "* ]]; then
+    printf 'local fallback: status %s, output:\n%s\n' "$status" "$got" >&2
+    exit 1
+fi
+echo "check routing: ok"

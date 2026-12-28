@@ -12,7 +12,9 @@ Just routes formatting checks, static analysis, Clippy, type checks, tests
 The worker needs Just, the Rust toolchain in `rroute.toml` with Clippy and
 rustfmt, Checkle, cargo-nextest, cargo-machete, cargo-deny and sqlx-cli.
 
-Automatic routing can fall back locally before dispatch. A failed remote
+Run the recipes directly, without `rroute exec` around them. If the worker is
+unavailable, the check runs on this machine instead. rroute gives the reason
+first, and the output ends with `NOT ON THE LINUX WORKER`. A failed remote
 check still fails the recipe. Use `RROUTE=1` to require the worker or
 `RROUTE=0` for native checks, especially for macOS-only code:
 
@@ -20,6 +22,19 @@ check still fails the recipe. Use `RROUTE=1` to require the worker or
 RROUTE=1 just test-lib aven-core sync::
 RROUTE=0 just clippy
 ```
+
+`rroute exec` is for commands without a recipe. It doesn't find the worker by
+itself: without `RROUTE_HOST` it runs the command on this machine and says
+nothing. It also doesn't set the toolchain from `rroute.toml`. Give it both:
+
+```sh
+RROUTE_HOST=cachy-remote RROUTE_WAKE_RELAY=wake-relay \
+  rroute exec --exclude history --exclude .env -- \
+  env RUSTUP_TOOLCHAIN=1.98.1 cargo run --example capture
+```
+
+Add `--pull PATH` to copy a directory of results back, and `RROUTE=1` to fail
+instead of running here.
 
 Git history checks, SQLx change detection and the Git pre-commit hook stay
 local. Commands that update source files or produce native builds also run
@@ -30,7 +45,8 @@ locally.
 For screenshots and video on Linux, render the actual Aven Desktop view
 offscreen with GPUI's headless WGPU renderer. This works without an X11 or
 Wayland session. Use an isolated database and fixture data. On a remote
-worker, run the build and capture through `rroute exec`.
+worker, run the build and capture through
+[`rroute exec`](#linux-worker) with its host and toolchain set.
 
 1. Enable `test-support` on `gpui` and `gpui_platform` for the harness.
    Use `gpui_wgpu` from the same Zed revision as Aven.

@@ -1,12 +1,14 @@
+# `argv` runs only when a check falls back to the machine it was called on.
 [routes.rust]
-argv = ["just"]
+argv = ["scripts/local-fallback", "just"]
+remote_argv = ["just"]
 cwd = "root"
 remote_env = { RUSTUP_TOOLCHAIN = "1.98.1" }
 forward_env = ["RUST_BACKTRACE", "RUST_LOG", "NEXTEST_TEST_THREADS"]
 excludes = ["history", ".env"]
 
 [routes.checkle]
-argv = ["checkle", "run"]
+argv = ["scripts/local-fallback", "checkle", "run"]
 remote_argv = ["bash", "-ec", '''
 mkdir -- .rroute-rust-logs
 # Tests infer their project from Git, which the uploaded copy doesn't have.
@@ -25,7 +27,7 @@ pull = [".rroute-rust-logs/"]
 excludes = ["history", ".env"]
 
 [routes.fast-readonly]
-argv = ["checkle", "run", "fast-readonly"]
+argv = ["scripts/local-fallback", "checkle", "run", "fast-readonly"]
 remote_argv = ["bash", "-ec", '''
 # Upload prunes the ignored logs before launch. A failed preflight pulls an empty directory.
 mkdir -- .rroute-fast-readonly-logs
@@ -44,7 +46,7 @@ pull = [".rroute-fast-readonly-logs/"]
 excludes = ["history", ".env"]
 
 [routes.format-check]
-argv = ["checkle", "run", "format-check"]
+argv = ["scripts/local-fallback", "checkle", "run", "format-check"]
 remote_argv = ["checkle", "--log-dir", ".rroute-format-check-logs", "run", "format-check"]
 cwd = "root"
 remote_env = { RUSTUP_TOOLCHAIN = "1.98.1" }
