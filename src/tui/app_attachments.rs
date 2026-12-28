@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -597,10 +598,20 @@ fn pasted_image_path(text: &str) -> Option<PathBuf> {
     } else {
         PathBuf::from(trimmed)
     };
-    if !path.is_file() {
-        return None;
-    }
-    Some(path)
+    (path.is_file() && is_supported_image(&path)).then_some(path)
+}
+
+fn is_supported_image(path: &Path) -> bool {
+    use image::ImageFormat;
+    // The longest signature, WebP's, is 12 bytes.
+    let mut header = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(12).read_to_end(&mut header))
+        .is_ok()
+        && matches!(
+            image::guess_format(&header),
+            Ok(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP)
+        )
 }
 
 impl App {
@@ -701,20 +712,49 @@ impl App {
 mod tests {
     use super::*;
 
+    fn image_bytes(format: image::ImageFormat) -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(2, 1))
+            .write_to(&mut bytes, format)
+            .unwrap();
+        bytes.into_inner()
+    }
+
     #[test]
     fn pasted_image_path_accepts_supported_single_file() {
         let temp = tempfile::tempdir().unwrap();
+        // The content decides, so the same extension serves every format.
         let path = temp.path().join("chart.png");
-        std::fs::write(&path, b"png bytes").unwrap();
+        for format in [
+            image::ImageFormat::Png,
+            image::ImageFormat::Jpeg,
+            image::ImageFormat::Gif,
+            image::ImageFormat::WebP,
+        ] {
+            std::fs::write(&path, image_bytes(format)).unwrap();
 
-        assert_eq!(pasted_image_path(path.to_str().unwrap()), Some(path));
+            assert_eq!(
+                pasted_image_path(path.to_str().unwrap()).as_ref(),
+                Some(&path),
+                "{format:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pasted_image_path_rejects_files_that_are_not_images() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("notes.png");
+        std::fs::write(&path, b"plain text").unwrap();
+
+        assert_eq!(pasted_image_path(path.to_str().unwrap()), None);
     }
 
     #[test]
     fn pasted_image_path_decodes_file_urls() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("chart image.png");
-        std::fs::write(&path, b"png bytes").unwrap();
+        std::fs::write(&path, image_bytes(image::ImageFormat::Png)).unwrap();
         let url = url::Url::from_file_path(&path).unwrap();
 
         assert_eq!(pasted_image_path(url.as_str()), Some(path));
