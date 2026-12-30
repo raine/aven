@@ -547,15 +547,6 @@ impl Session {
         }
     }
 
-    /// Selects a task the list shows, or follows it there from here.
-    pub fn open(&mut self, id: TaskId) {
-        if self.any_row(&id) {
-            self.select(id);
-        } else {
-            self.follow(id);
-        }
-    }
-
     /// Moves the view to a task and selects it.
     pub fn goto(&mut self, id: TaskId) {
         let logged = self.snapshot.view.query == TaskQuery::RecentActions;

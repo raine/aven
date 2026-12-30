@@ -366,7 +366,7 @@ impl Root {
         if self.session.snapshot.row(&id).is_none() && !self.session.expanded {
             self.details_open = true;
         }
-        self.session.open(id);
+        self.session.goto(id);
         self.load_selection(window, cx);
         self.reveal_selection();
         self.reveal_card();
