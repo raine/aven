@@ -7,6 +7,7 @@ description: Release notes for Aven for iPhone.
 
 - New: On an open iPhone Duo, tasks open beside the list. When it's closed, the tabs, new task button and settings sit at the side, leaving more room for your tasks.
 - UX: Scrolling in Search hides the keyboard.
+- Fix: Start and Done no longer cover a note while you write it, and the note stays above the keyboard.
 
 ## 1.1.0 (2026-12-30)
 
