@@ -313,7 +313,7 @@ fn main() {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Bookend".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.), px(21.))),
+                    traffic_light_position: Some(point(px(13.), px(15.))),
                 }),
                 ..Default::default()
             },

@@ -453,7 +453,7 @@ fn open_setup(
             titlebar: Some(TitlebarOptions {
                 title: Some(TITLE.into()),
                 appears_transparent: true,
-                traffic_light_position: Some(point(px(14.), px(21.))),
+                traffic_light_position: Some(point(px(13.), px(15.))),
             }),
             window_min_size: Some(size(px(560.), px(560.))),
             ..Default::default()
@@ -513,7 +513,7 @@ fn open_main(
                 titlebar: Some(TitlebarOptions {
                     title: Some(TITLE.into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.), px(21.))),
+                    traffic_light_position: Some(point(px(13.), px(15.))),
                 }),
                 window_min_size: Some(size(px(960.), px(600.))),
                 // GPUI asks Wayland for activation only for a window with

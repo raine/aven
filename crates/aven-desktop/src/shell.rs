@@ -2252,8 +2252,7 @@ impl Root {
         let controls = platform::top_bar_insets(window, cx);
         div()
             .flex_none()
-            .mt(px(6.))
-            .h(px(43.))
+            .h(px(44.))
             .w(if self.nav_open {
                 relative(1.).into()
             } else {
