@@ -5,6 +5,9 @@ description: Release notes for Aven for iPhone.
 
 ## Unreleased
 
+- New: On an open iPhone Duo, tasks open beside the list. When it's closed, the tabs, new task button and settings sit at the side, leaving more room for your tasks.
+- UX: Scrolling in Search hides the keyboard.
+
 ## 1.1.0 — in review
 
 - New: Touch and hold the Aven icon on the Home Screen to add a task, open Tell Aven or search. Tell Aven can start with voice input from there, with a switch in Settings.
