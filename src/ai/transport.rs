@@ -3,6 +3,54 @@ use futures::StreamExt;
 use rig_core::http_client::{self, HttpClientExt, LazyBody, MultipartForm, StreamingResponse};
 
 const DEFAULT_MAX_PROVIDER_RESPONSE_BYTES: usize = 512 * 1024;
+const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+
+/// Strips leading UTF-8 byte order marks from a streaming response before
+/// `eventsource-stream` parses it, avoiding its BOM slicing panic
+/// (RUSTSEC-2026-0733).
+enum LeadingBom {
+    /// Leading bytes buffered so far that match `UTF8_BOM[..matched]`.
+    Pending(usize),
+    Done,
+}
+
+impl LeadingBom {
+    fn feed(&mut self, chunk: Bytes) -> Option<Bytes> {
+        let Self::Pending(mut matched) = *self else {
+            return Some(chunk);
+        };
+        let mut idx = 0;
+        while idx < chunk.len() {
+            if chunk[idx] == UTF8_BOM[matched] {
+                idx += 1;
+                matched += 1;
+                if matched == UTF8_BOM.len() {
+                    matched = 0;
+                }
+            } else {
+                *self = Self::Done;
+                let rest = chunk.slice(idx..);
+                if matched == 0 {
+                    return Some(rest);
+                }
+                let mut combined = Vec::with_capacity(matched + rest.len());
+                combined.extend_from_slice(&UTF8_BOM[..matched]);
+                combined.extend_from_slice(&rest);
+                return Some(Bytes::from(combined));
+            }
+        }
+        *self = Self::Pending(matched);
+        None
+    }
+
+    fn finish(&mut self) -> Option<Bytes> {
+        let Self::Pending(matched) = *self else {
+            return None;
+        };
+        *self = Self::Done;
+        (matched > 0).then(|| Bytes::copy_from_slice(&UTF8_BOM[..matched]))
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct BoundedHttpClient {
@@ -105,17 +153,32 @@ impl HttpClientExt for BoundedHttpClient {
         let mut builder = http::Response::builder().status(response.status());
         *builder.headers_mut().ok_or(http_client::Error::NoHeaders)? = response.headers().clone();
         let limit = self.max_response_bytes;
-        let stream = response.bytes_stream().scan(0usize, move |total, chunk| {
-            let chunk = chunk.map_err(instance_error).and_then(|chunk| {
-                *total = total.saturating_add(chunk.len());
-                if *total > limit {
-                    Err(limit_error())
-                } else {
-                    Ok(chunk)
+        let stream = futures::stream::unfold(
+            (response.bytes_stream(), 0usize, LeadingBom::Pending(0)),
+            move |(mut inner, mut total, mut bom)| async move {
+                loop {
+                    match inner.next().await {
+                        Some(Ok(chunk)) => {
+                            total = total.saturating_add(chunk.len());
+                            if total > limit {
+                                return Some((Err(limit_error()), (inner, total, bom)));
+                            }
+                            if let Some(chunk) = bom.feed(chunk) {
+                                return Some((Ok(chunk), (inner, total, bom)));
+                            }
+                        }
+                        Some(Err(error)) => {
+                            return Some((Err(instance_error(error)), (inner, total, bom)));
+                        }
+                        None => {
+                            return bom
+                                .finish()
+                                .map(|trailing| (Ok(trailing), (inner, total, bom)));
+                        }
+                    }
                 }
-            });
-            std::future::ready(Some(chunk))
-        });
+            },
+        );
         builder
             .body(Box::pin(stream) as rig_core::http_client::sse::BoxedStream)
             .map_err(http_client::Error::Protocol)
@@ -244,6 +307,85 @@ mod tests {
         };
         assert!(!error.contains("provider-secret-marker"));
         assert!(error.contains("provider request failed"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn leading_bom_filter_strips_split_and_repeated_boms_without_dropping_partial_bytes() {
+        let collect = |chunks: &[&[u8]]| -> Vec<u8> {
+            let mut filter = LeadingBom::Pending(0);
+            let mut out = Vec::new();
+            for chunk in chunks {
+                if let Some(bytes) = filter.feed(Bytes::copy_from_slice(chunk)) {
+                    out.extend_from_slice(&bytes);
+                }
+            }
+            if let Some(bytes) = filter.finish() {
+                out.extend_from_slice(&bytes);
+            }
+            out
+        };
+
+        assert_eq!(collect(&[b"\xEF\xBB\xBFdata: hi\n\n"]), b"data: hi\n\n");
+        assert_eq!(
+            collect(&[b"", b"\xEF", b"\xBB", b"\xBF", b"data: hi\n\n"]),
+            b"data: hi\n\n"
+        );
+        assert_eq!(
+            collect(&[b"\xEF\xBB\xBF\xEF\xBB\xBFdata: hi\n\n"]),
+            b"data: hi\n\n"
+        );
+        assert_eq!(collect(&[b"\xEF\xBBhello"]), b"\xEF\xBBhello");
+        assert_eq!(collect(&[b"\xEF", b"\xBB", b"hello"]), b"\xEF\xBBhello");
+        assert_eq!(collect(&[b"\xEF\xBB"]), b"\xEF\xBB");
+        assert_eq!(collect(&[b"\xEF\xBB\xBF"]), b"");
+    }
+
+    #[tokio::test]
+    async fn streaming_strips_leading_bom_before_sse_parsing() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0u8];
+                socket.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            // Split the UTF-8 BOM across chunks to verify stream-level handling.
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            socket.write_all(b"1\r\n\xEF\r\n").unwrap();
+            socket.flush().unwrap();
+            socket
+                .write_all(b"2\r\n\xBB\xBF\r\n9\r\ndata: ok\n\r\n1\r\n\n\r\n0\r\n\r\n")
+                .unwrap();
+            socket.flush().unwrap();
+        });
+
+        let request = http::Request::post(format!("http://{addr}/sse"))
+            .body(Bytes::new())
+            .unwrap();
+        let mut events = rig_core::http_client::sse::GenericEventSource::new(
+            BoundedHttpClient::default(),
+            request,
+        );
+        let mut messages = Vec::new();
+        while let Some(event) = events.next().await {
+            match event {
+                Ok(rig_core::http_client::sse::Event::Open) => {}
+                Ok(rig_core::http_client::sse::Event::Message(msg)) => {
+                    messages.push(msg.data);
+                    events.close();
+                }
+                Err(error) => panic!("unexpected SSE error: {error}"),
+            }
+        }
+        assert_eq!(messages, vec!["ok"]);
         server.join().unwrap();
     }
 }
