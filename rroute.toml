@@ -1,7 +1,11 @@
 # `argv` runs only when a check falls back to the machine it was called on.
 [routes.rust]
 argv = ["scripts/local-fallback", "just"]
-remote_argv = ["just"]
+remote_argv = ["bash", "-ec", '''
+# Tests infer their project from Git, which the uploaded copy doesn't have.
+[ -e .git ] || git init -q
+exec just "$@"
+''', "just"]
 cwd = "root"
 remote_env = { RUSTUP_TOOLCHAIN = "1.98.1" }
 forward_env = ["RUST_BACKTRACE", "RUST_LOG", "NEXTEST_TEST_THREADS"]
