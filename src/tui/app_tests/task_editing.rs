@@ -473,7 +473,7 @@ async fn edit_project_creation_error_keeps_picker_filter_open() {
 async fn edit_project_picker_excludes_project_inference() {
     let mut app = test_app().await;
     app.store
-        .create_project("Mobile App".to_string())
+        .create_project("Quartz App".to_string())
         .await
         .unwrap();
     create_and_select_task(&mut app, test_task_draft("Project target")).await;
@@ -487,10 +487,10 @@ async fn edit_project_picker_excludes_project_inference() {
                 && !state.items.iter().any(|item| item.label == "Infer project")
     ));
 
-    type_chars(&mut app, "mobile").await;
+    type_chars(&mut app, "quartz").await;
     app.handle_overlay_key(key(KeyCode::Enter)).await.unwrap();
     let selected = app.list.selected_task().unwrap();
-    assert_eq!(app.store.tasks[selected].task.project_key, "mobile-app");
+    assert_eq!(app.store.tasks[selected].task.project_key, "quartz-app");
 }
 
 #[tokio::test]
