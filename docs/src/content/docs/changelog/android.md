@@ -5,6 +5,8 @@ description: Release notes for Aven for Android.
 
 ## Unreleased
 
+## 0.4.0 — in review
+
 - New: Tell Aven can create, rename and delete projects, link related tasks and blockers, organize epics, defer tasks and delete tasks.
 - UX: Tell Aven collects all pending changes in one card below the latest message, so it's clear what Apply will do. Tap a change to leave it out. Applied changes shrink to a single line with Undo.
 - UX: Share a task's image from its full-screen preview.
