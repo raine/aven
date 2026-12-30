@@ -5,6 +5,8 @@ description: Release notes for Aven for iPhone.
 
 ## Unreleased
 
+## 1.1.0 — in review
+
 - New: Touch and hold the Aven icon on the Home Screen to add a task, open Tell Aven or search. Tell Aven can start with voice input from there, with a switch in Settings.
 - New: Tell Aven can create, rename and delete projects, link related tasks and blockers, organize epics, defer tasks and delete tasks.
 - UX: Aven fills the screen on iPhone Duo, open or closed.
