@@ -5,6 +5,7 @@ description: Release notes for Aven for iPhone.
 
 ## Unreleased
 
+- UX: Aven fills the screen on iPhone Duo, open or closed.
 - Fix: Due dates keep the right year on iPhones that use a non-Gregorian calendar, such as Buddhist, and tasks no longer show as overdue by mistake.
 - Fix: Tell Aven saves a chat even when the project list fails to load as it opens.
 - Fix: Resending a request after Aven Cloud fails partway through continues from the work already done instead of starting again.
