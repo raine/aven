@@ -7,6 +7,7 @@ description: Release notes for Aven for iPhone.
 
 - UX: Aven fills the screen on iPhone Duo, open or closed.
 - UX: Tell Aven collects all pending changes in one card below the latest message, so it's clear what Apply will do. Tap a change to leave it out. Applied changes shrink to a single line with Undo.
+- UX: Share a task's image from its full-screen preview.
 - Fix: Due dates keep the right year on iPhones that use a non-Gregorian calendar, such as Buddhist, and tasks no longer show as overdue by mistake.
 - Fix: Tell Aven saves a chat even when the project list fails to load as it opens.
 - Fix: Resending a request after Aven Cloud fails partway through continues from the work already done instead of starting again.

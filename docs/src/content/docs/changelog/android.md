@@ -5,6 +5,7 @@ description: Release notes for Aven for Android.
 
 ## Unreleased
 
+- UX: Share a task's image from its full-screen preview.
 - Fix: The queue updates right away after you change a task from its details, including while offline.
 - Fix: **New chat** in Tell Aven opens right away after you confirm leaving a chat with pending changes.
 - Fix: A chat started from a task keeps that task as context if you stop the first request.
