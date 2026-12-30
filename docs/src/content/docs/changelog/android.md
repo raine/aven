@@ -5,6 +5,7 @@ description: Release notes for Aven for Android.
 
 ## Unreleased
 
+- UX: Tell Aven collects all pending changes in one card below the latest message, so it's clear what Apply will do. Tap a change to leave it out. Applied changes shrink to a single line with Undo.
 - UX: Share a task's image from its full-screen preview.
 - Fix: The queue updates right away after you change a task from its details, including while offline.
 - Fix: **New chat** in Tell Aven opens right away after you confirm leaving a chat with pending changes.
