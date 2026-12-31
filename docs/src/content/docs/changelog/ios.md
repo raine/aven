@@ -3,7 +3,7 @@ title: iPhone changelog
 description: Release notes for Aven for iPhone.
 ---
 
-## 1.2.0 — in review
+## 1.2.0 (2026-12-31)
 
 - New: On an open iPhone Duo, tasks open beside the list. When it's closed, the tabs, new task button and settings sit at the side, leaving more room for your tasks.
 - UX: Scrolling in Search hides the keyboard.
