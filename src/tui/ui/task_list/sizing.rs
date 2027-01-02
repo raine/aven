@@ -45,7 +45,7 @@ pub(super) fn task_list_columns_for_tasks(
         source.view_state.render_mode() == TaskListRenderMode::Flat,
     );
     let priority_width = priority_column_width_from_tasks(source.tasks);
-    let ref_width = if epics { 14 } else { 12 };
+    let ref_width = ref_column_width(source.tasks, epics);
     TableColumn::ALL.map(|column| match column {
         TableColumn::Ref => Constraint::Length(ref_width),
         TableColumn::Title => Constraint::Fill(1),
@@ -66,6 +66,18 @@ fn is_narrow(list_width: u16) -> bool {
 /// Width of the status column, including the gutter that follows it.
 pub(super) fn status_column_width(source: &TaskListSource<'_>) -> u16 {
     if source.table.compact_status { 2 } else { 10 }
+}
+
+/// Fits the longest ref, the row state and tree prefixes before it, and the cell gutter.
+fn ref_column_width(tasks: &[TaskListItem], epics: bool) -> u16 {
+    // Epic child rows add a three-cell branch and a trailing space.
+    let (reserved, min_width) = if epics { (8, 14) } else { (4, 12) };
+    tasks
+        .iter()
+        .map(|item| item.display_ref.width() as u16 + reserved)
+        .max()
+        .unwrap_or(0)
+        .max(min_width)
 }
 
 pub(super) fn project_column_width(tasks: &[TaskListItem], narrow: bool) -> u16 {

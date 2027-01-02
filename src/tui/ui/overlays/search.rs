@@ -248,6 +248,13 @@ fn render_result_list(
     selected: usize,
     stale: bool,
 ) {
+    let ref_width = results
+        .iter()
+        .take(RESULT_ROWS)
+        .map(|result| result.display_ref.width())
+        .max()
+        .unwrap_or(0)
+        .max(10);
     let lines = results
         .iter()
         .enumerate()
@@ -259,6 +266,7 @@ fn render_result_list(
                     result,
                     index == selected,
                     input,
+                    ref_width,
                     area.width as usize,
                     stale,
                 ),
@@ -277,6 +285,7 @@ fn result_line(
     result: &SearchResultItem,
     selected: bool,
     input: &str,
+    ref_width: usize,
     width: usize,
     stale: bool,
 ) -> Line<'static> {
@@ -304,7 +313,6 @@ fn result_line(
             Style::new()
         });
     }
-    let ref_width = 10;
     let epic_marker_width = usize::from(result.is_epic) * 2;
     let title_width = width
         .saturating_sub(ref_width + 4 + epic_marker_width)

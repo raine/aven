@@ -233,6 +233,37 @@ fn search_overlay_colors_project_prefix() {
 }
 
 #[test]
+fn search_overlay_shows_full_refs_and_aligns_titles() {
+    let mut long = search_result_item("Long result");
+    long.display_ref = "LONGPRFX-7KQ9".to_string();
+    let buffer = overlay_buffer(OverlayView::Search {
+        project: None,
+        original_project: None,
+        other_project_matches: None,
+        input: "query".to_string(),
+        cursor: 5,
+        results: borrow_slice(vec![search_result_item("Short result"), long]),
+        selected: 0,
+        total_matches: 2,
+        stale: false,
+        no_matches_cached: false,
+        intent: SearchKind::Navigate,
+    });
+    let title_column = |reference: &str, title: &str| {
+        let text = (0..buffer.area.height)
+            .map(|row| buffer_row(&buffer, row))
+            .find(|text| text.contains(reference))
+            .expect("full result reference");
+        text[..text.find(title).unwrap()].chars().count()
+    };
+
+    assert_eq!(
+        title_column("LONGPRFX-7KQ9 ", "Long result"),
+        title_column("AVN-1 ", "Short result")
+    );
+}
+
+#[test]
 fn search_overlay_vertical_position_ignores_result_count() {
     let empty = overlay_buffer(OverlayView::Search {
         project: None,

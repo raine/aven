@@ -18,6 +18,42 @@ fn ref_header_aligns_with_task_refs() {
 }
 
 #[test]
+fn ref_column_shows_full_refs_for_every_prefix_length() {
+    for display_ref in ["AB-7KQ9", "WILD-7KQ9", "LONGPRFX-7KQ9"] {
+        for query in [TaskQuery::All, TaskQuery::Queue] {
+            let mut item = task_list_item("Visible title");
+            item.display_ref = display_ref.to_string();
+            let mut list =
+                TaskListFixture::new(vec![task_list_item_with_id("Short ref", "task-2"), item]);
+            list.view_state.query = query;
+            let rendered = buffer_text(&render_task_list_buffer(&list.source(), 80, 6));
+
+            assert!(rendered.contains(&format!("{display_ref} ")), "{rendered}");
+            assert!(rendered.contains("Visible title"), "{rendered}");
+        }
+    }
+}
+
+#[test]
+fn epic_rows_show_full_refs_for_every_prefix_length() {
+    for prefix in ["APP", "WILD", "LONGPRFX"] {
+        let mut list = epic_fixture(true);
+        list.tasks[0].display_ref = format!("{prefix}-EPIC");
+        list.tasks[1].display_ref = format!("{prefix}-CHLD");
+        let rendered = buffer_text(&render_task_list_buffer(&list.source(), 80, 6));
+
+        assert!(
+            rendered.contains(&format!("▾ {prefix}-EPIC ")),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!("└─ {prefix}-CHLD ")),
+            "{rendered}"
+        );
+    }
+}
+
+#[test]
 fn reordered_columns_align_headers_content_and_status_hits() {
     for width in [64, 120] {
         let mut item = task_list_item("Short title");
