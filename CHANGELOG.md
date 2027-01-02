@@ -3,6 +3,14 @@ title: Changelog
 description: Release notes for aven.
 ---
 
+## v0.1.62 (2027-01-02)
+
+- New: Press `Cmd+C` (`Ctrl+C` on Linux) in Desktop to copy the selected task's ref and title, or every marked task one per line.
+- UX: Search matches hyphenated task refs from the first character after the hyphen across the CLI, TUI, Desktop, and MCP, so typing `APP-7` finds `APP-7KQ9` right away. ([#70](https://github.com/raine/aven/issues/70))
+- UX: The TUI hides Markdown comments in task descriptions and notes, and Desktop now hides multi-line comments too. Comments stay intact when editing or copying. ([#68](https://github.com/raine/aven/issues/68))
+- Fix: Desktop and TUI task lists, along with TUI search results, widen the ref column to fit the longest ref instead of truncating refs with longer project prefixes. ([#69](https://github.com/raine/aven/issues/69))
+- Fix: Opening a result from Desktop's search dialog navigates to the task's view when it isn't in the current list, instead of leaving the main list on the previous view.
+
 ## v0.1.61 (2026-12-28)
 
 - New: The TUI's Add task form has direct keys for the last two fields without one: `Ctrl-o` jumps to Schedule, ready to type, and `Ctrl-y` turns Epic on or off. ([#65](https://github.com/raine/aven/issues/65))
