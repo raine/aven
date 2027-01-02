@@ -3,6 +3,20 @@ title: iPhone changelog
 description: Release notes for Aven for iPhone.
 ---
 
+## 1.3.0 — in review
+
+- New: Create new workspaces directly from the workspace picker.
+- New: Long-press an open task in Queue, a project or All tasks to cancel it directly, with Undo.
+- New: On an open iPhone Duo in portrait, hide the task list to read a task full-width and bring it back from the toolbar.
+- UX: On an open iPhone Duo in landscape, the tabs, new task button and settings move into the side strip.
+- UX: On a closed iPhone Duo, a task's main status actions (Start, Done, Complete, Restore) and the New task, Sync and Workspaces sheet buttons sit in the side strip.
+- UX: Task detail now has dedicated Edit and copy-reference buttons in the toolbar alongside the actions menu.
+- Fix: List rows and dividers stop at the side strip on a closed iPhone Duo (and in landscape on other iPhones) instead of running underneath it.
+- Fix: Closing the workspace picker no longer briefly reopens it after switching tabs.
+- Fix: Removed the double outline around a task's actions button on iOS 26 and later.
+- Fix: Opening a task no longer flashes the previous list's title before the task loads.
+- Fix: The Queue title chevron and task counts are vertically centered with the heading.
+
 ## 1.2.0 (2026-12-31)
 
 - New: On an open iPhone Duo, tasks open beside the list. When it's closed, the tabs, new task button and settings sit at the side, leaving more room for your tasks.
