@@ -3,9 +3,9 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 
-pub(super) const AGENT_HELP: &str = r#"`prime` emits the coding-agent guidance plus live project work. `skill install`
-installs the reusable guidance without live task context for detected or
-selected agents."#;
+pub(super) const AGENT_HELP: &str = r#"`prime` emits live project work and conventions without repeating the full
+skill. `skill` prints or installs the reusable coding-agent guidance
+without live task context."#;
 
 pub(super) const MCP_HELP: &str = r#"Without --http the server uses standard input and output and leaves syncing to
 the daemon. With --http it serves Streamable HTTP at /mcp and requires

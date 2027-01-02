@@ -33,11 +33,15 @@ pub(crate) async fn run(
     Ok(())
 }
 
+const DEFAULT_PRIME_LIMIT: usize = 30;
+
 #[derive(Serialize)]
 struct PrimeReport {
     project: Option<String>,
     unavailable_reason: Option<String>,
     open_issue_sample: usize,
+    backlog_count: usize,
+    omitted_count: usize,
     conventions: PrimeConventions,
     top_blockers: Vec<PrimeBlocker>,
     active: Vec<PrimeIssue>,
@@ -78,6 +82,8 @@ impl PrimeReport {
             project,
             unavailable_reason: Some(reason.to_string()),
             open_issue_sample: 0,
+            backlog_count: 0,
+            omitted_count: 0,
             conventions: PrimeConventions::default(),
             top_blockers: Vec::new(),
             active: Vec::new(),
@@ -128,29 +134,54 @@ async fn build_report(
             TaskQueryMode::Flat,
             TaskSort::Updated,
             SortDirection::Desc,
-            limit,
+            None,
         )
         .await?;
 
-    Ok(report_from_items(project, &items))
+    Ok(report_from_items(
+        project,
+        &items,
+        limit.unwrap_or(DEFAULT_PRIME_LIMIT),
+    ))
 }
 
-fn report_from_items(project: String, items: &[query::TaskListItem]) -> PrimeReport {
-    let active = items
+fn report_from_items(project: String, items: &[query::TaskListItem], limit: usize) -> PrimeReport {
+    let backlog_count = items
+        .iter()
+        .filter(|item| item.task.status.as_str() == "backlog")
+        .count();
+
+    let mut active: Vec<PrimeIssue> = items
         .iter()
         .filter(|item| item.task.status.as_str() == "active")
         .map(prime_issue)
         .collect();
-    let ready = items
+    let mut ready: Vec<PrimeIssue> = items
         .iter()
-        .filter(|item| item.task.status.as_str() != "active" && item.unresolved_blocker_count == 0)
+        .filter(|item| {
+            let status = item.task.status.as_str();
+            status != "active" && status != "backlog" && item.unresolved_blocker_count == 0
+        })
         .map(prime_issue)
         .collect();
-    let blocked = items
+    let mut blocked: Vec<PrimeIssue> = items
         .iter()
-        .filter(|item| item.task.status.as_str() != "active" && item.unresolved_blocker_count > 0)
+        .filter(|item| {
+            let status = item.task.status.as_str();
+            status != "active" && status != "backlog" && item.unresolved_blocker_count > 0
+        })
         .map(prime_issue)
         .collect();
+
+    let non_backlog_total = active.len() + ready.len() + blocked.len();
+    let mut remaining = limit;
+    active.truncate(remaining);
+    remaining = remaining.saturating_sub(active.len());
+    ready.truncate(remaining);
+    remaining = remaining.saturating_sub(ready.len());
+    blocked.truncate(remaining);
+    let shown = active.len() + ready.len() + blocked.len();
+    let omitted_count = non_backlog_total.saturating_sub(shown);
 
     let mut top_blockers = items
         .iter()
@@ -179,6 +210,8 @@ fn report_from_items(project: String, items: &[query::TaskListItem]) -> PrimeRep
         project: Some(project),
         unavailable_reason: None,
         open_issue_sample: items.len(),
+        backlog_count,
+        omitted_count,
         conventions: PrimeConventions {
             title_style: "sentence case".to_string(),
             statuses: format_counts(&status_counts, 4),
@@ -244,8 +277,8 @@ struct PrimeTextRenderer;
 
 impl PrimeTextRenderer {
     fn print(report: &PrimeReport) {
-        Self::print_primer();
-        Self::print_issue_workflow();
+        println!("Run `aven skill` for CLI usage.");
+        println!();
 
         if let Some(reason) = &report.unavailable_reason {
             println!("{reason}");
@@ -254,32 +287,6 @@ impl PrimeTextRenderer {
 
         Self::print_conventions(report);
         Self::print_open_issues(report);
-    }
-
-    fn print_primer() {
-        print!("{}", include_str!("../skill.md"));
-        if !include_str!("../skill.md").ends_with('\n') {
-            println!();
-        }
-        println!();
-    }
-
-    fn print_issue_workflow() {
-        println!("## Issue Workflow");
-        println!();
-        println!("- Inspect an issue with `aven context <ref>` before changing it.");
-        println!(
-            "- Mark picked-up work with `aven edit <ref> --status active` before making changes."
-        );
-        println!(
-            "- Add durable handoff context with `aven note <ref> ...` for blockers, decisions, or partial progress."
-        );
-        println!("- Leave blocked or unfinished work open and report the current state.");
-        println!(
-            "- Mark complete with `aven edit <ref> --status done` only after the requested work is complete and required code changes are committed."
-        );
-        println!("- Use `canceled` only when the user says the issue is no longer needed.");
-        println!();
     }
 
     fn print_conventions(report: &PrimeReport) {
@@ -318,18 +325,37 @@ impl PrimeTextRenderer {
             return;
         }
 
-        println!(
+        let mut summary = format!(
             "Summary: total={} active={} ready={} blocked={}",
             report.open_issue_sample,
             report.active.len(),
             report.ready.len(),
             report.blocked.len()
         );
+        if report.backlog_count > 0 {
+            summary.push_str(&format!(" backlog={}", report.backlog_count));
+        }
+        if report.omitted_count > 0 {
+            summary.push_str(&format!(" omitted={}", report.omitted_count));
+        }
+        println!("{summary}");
         Self::print_top_blockers(&report.top_blockers);
         println!();
         Self::print_issue_section("Active", &report.active);
         Self::print_issue_section("Ready", &report.ready);
         Self::print_issue_section("Blocked", &report.blocked);
+        if report.omitted_count > 0 {
+            println!(
+                "Omitted: {} more non-backlog issues (pass --limit or run `aven list --open`).",
+                report.omitted_count
+            );
+        }
+        if report.backlog_count > 0 {
+            println!(
+                "Backlog: {} (run `aven list --status backlog`).",
+                report.backlog_count
+            );
+        }
     }
 
     fn print_top_blockers(blockers: &[PrimeBlocker]) {

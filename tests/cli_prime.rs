@@ -81,6 +81,7 @@ fn prime_prints_inferred_project_open_issues() {
     contains_all(
         &output,
         &[
+            "Run `aven skill` for CLI usage.",
             "## Local Conventions",
             "Project: prime-app",
             "Open issue sample: 2",
@@ -101,7 +102,15 @@ fn prime_prints_inferred_project_open_issues() {
             "(none)",
         ],
     );
-    contains_none(&output, &["finished issue", "canceled issue"]);
+    contains_none(
+        &output,
+        &[
+            "finished issue",
+            "canceled issue",
+            "# Aven CLI Primer",
+            "## Issue Workflow",
+        ],
+    );
 }
 
 #[test]
@@ -290,15 +299,83 @@ fn prime_renderers_share_limited_report() {
     contains_all(
         &text,
         &[
-            "Open issue sample: 1",
-            "Summary: total=1 active=0 ready=1 blocked=0",
+            "Open issue sample: 2",
+            "Summary: total=2 active=0 ready=1 blocked=0 omitted=1",
+            "Omitted: 1 more non-backlog issues (pass --limit or run `aven list --open`).",
         ],
     );
 
     let output = ok(env.aven(&db, ["prime", "--project", "app", "--json", "--limit", "1"]));
     let json: serde_json::Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(json["open_issue_sample"], 1);
+    assert_eq!(json["open_issue_sample"], 2);
+    assert_eq!(json["backlog_count"], 0);
+    assert_eq!(json["omitted_count"], 1);
+    assert_eq!(json["ready"].as_array().unwrap().len(), 1);
     let issue = json["ready"].as_array().unwrap().first().unwrap();
     let title = issue["title"].as_str().unwrap();
     assert!(text.contains(&format!("title=\"{title}\"")));
+}
+
+#[test]
+fn prime_summarizes_backlog_and_caps_default_output() {
+    let env = TestEnv::new();
+    let db = env.db("prime-backlog-cap.sqlite");
+
+    let active_ref = extract_ref(&ok(
+        env.aven(&db, ["add", "Active priority task", "--project", "app"])
+    ));
+    ok(env.aven(&db, ["edit", &active_ref, "--status", "active"]));
+
+    for i in 1..=31 {
+        ok(env.aven(
+            &db,
+            [
+                "add",
+                &format!("Ready task {i}"),
+                "--project",
+                "app",
+                "--status",
+                "todo",
+            ],
+        ));
+    }
+
+    for i in 1..=3 {
+        ok(env.aven(
+            &db,
+            [
+                "add",
+                &format!("Backlog idea {i}"),
+                "--project",
+                "app",
+                "--status",
+                "backlog",
+            ],
+        ));
+    }
+
+    let text = ok(env.aven(&db, ["prime", "--project", "app"]));
+    contains_all(
+        &text,
+        &[
+            "Open issue sample: 35",
+            "Summary: total=35 active=1 ready=29 blocked=0 backlog=3 omitted=2",
+            "title=\"Active priority task\"",
+            "Omitted: 2 more non-backlog issues (pass --limit or run `aven list --open`).",
+            "Backlog: 3 (run `aven list --status backlog`).",
+        ],
+    );
+    contains_none(
+        &text,
+        &["Backlog idea 1", "Backlog idea 2", "Backlog idea 3"],
+    );
+
+    let json_output = ok(env.aven(&db, ["prime", "--project", "app", "--json"]));
+    let json: serde_json::Value = serde_json::from_str(&json_output).unwrap();
+    assert_eq!(json["open_issue_sample"], 35);
+    assert_eq!(json["backlog_count"], 3);
+    assert_eq!(json["omitted_count"], 2);
+    assert_eq!(json["active"].as_array().unwrap().len(), 1);
+    assert_eq!(json["ready"].as_array().unwrap().len(), 29);
+    assert_eq!(json["blocked"].as_array().unwrap().len(), 0);
 }

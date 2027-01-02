@@ -91,9 +91,9 @@ Open Codex in the repository and use `/hooks` to review and trust
 `aven prime`. Start a new session to load the primer. Codex also refreshes
 it when you resume or clear a session.
 
-Codex reads the command's standard output as context. The higher token limit
-leaves room for the task list after the CLI instructions. If the output is
-still too long, try `aven prime --limit 20` and review the changed hook again.
+Codex reads the command's standard output as context. `aven prime` lists up to
+30 non-backlog open issues by default and summarizes backlog items as a count;
+pass `--limit` (for example `aven prime --limit 15`) if you want a tighter cap.
 
 ### Pi
 
@@ -213,28 +213,35 @@ Use the installed skill and priming for different levels of commitment:
 | Setup | What the agent receives | Choose it when |
 | --- | --- | --- |
 | Installed skill | Reusable aven instructions loaded on demand | You want the agent to know how to find tasks, update status, and leave handoff context when the request calls for task management, without adding open-task context to every session. |
-| `aven prime` | Aven instructions plus live active, ready, and blocked work for the current project | You want the agent to see current task context as part of session startup. |
-| Both | On-demand aven knowledge everywhere, and live task context in selected sessions | Aven is part of your workflow, but only some projects need automatic task context. |
+| `aven prime` | Live active, ready, and blocked work plus conventions for the current project, with a pointer to `aven skill` | You want the agent to see current task context as part of session startup. |
+| Both | On-demand aven CLI guidance everywhere, and live task context in selected sessions | Recommended when aven is part of your workflow: agents load CLI usage only when needed and still see open work up front in tracked repositories. |
 
-`aven prime` includes the same guidance as the installed skill. A prime hook is the best fit for projects where the agent should connect the current work to active, ready, or blocked tasks without being asked to run a command first. Installing the skill is the best fit for agent sessions where task-management requests should load aven guidance on demand, while live task context can be loaded only when useful.
-
-A common setup is to install the skill globally, then add a project-local prime hook only in repositories tracked in aven. That keeps agents aware of aven everywhere and gives them open-task context where it is useful.
+`aven prime` does not repeat the full skill text; it points the agent to
+`aven skill` for CLI usage. A common setup is to install the skill globally,
+then add a project-local `aven prime` hook only in repositories tracked in aven.
+That keeps agents aware of aven everywhere and gives them compact open-task
+context where it is useful.
 
 ## What prime includes
 
-`aven prime` is the agent bootstrap command. It prints the aven skill plus open work for the inferred project.
+`aven prime` is the live project snapshot for agents. It starts with a pointer
+to `aven skill`, summarizes local conventions, and lists up to 30 non-backlog
+open issues for the inferred project (configurable with `--limit`).
 
-The open work is grouped by pickability:
+The listed open work is grouped by pickability:
 
-| Group   | Meaning                                      |
-| ------- | -------------------------------------------- |
-| Active  | Work already in progress                     |
-| Ready   | Open work with dependencies resolved         |
-| Blocked | Open work waiting on unresolved dependencies |
+| Group   | Meaning                                                  |
+| ------- | -------------------------------------------------------- |
+| Active  | Work already in progress                                 |
+| Ready   | Open `todo` and `inbox` work with dependencies resolved  |
+| Blocked | Open `todo` and `inbox` work with unresolved blockers    |
 
-A prime output includes the full skill first. The open-task part looks like this:
+`backlog` items are counted in the summary rather than listed individually, so
+large backlogs do not crowd out active and ready work.
 
 ```txt
+Run `aven skill` for CLI usage.
+
 ## Local Conventions
 
 Project: aven

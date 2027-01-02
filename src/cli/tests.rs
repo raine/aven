@@ -172,6 +172,7 @@ fn complex_commands_keep_examples_and_safety_guidance() {
         (&["prime"][..], "live project work"),
         (&["skill"][..], "without live task context"),
         (&["skill", "install"][..], "repeat for multiple"),
+        (&["attachment"][..], "aven attachment add"),
         (&["sync"][..], "end-to-end encrypted"),
         (&["server"][..], "trusted VPN address"),
         (&["server", "setup"][..], "aven server --bind ADDRESS"),

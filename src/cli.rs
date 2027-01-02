@@ -16,7 +16,7 @@ mod tui;
 mod tests;
 
 use administration::{AGENT_HELP, CONFIG_HELP, MCP_HELP};
-use data_safety::{BACKUP_HELP, EXPORT_HELP, IMPORT_HELP};
+use data_safety::{ATTACHMENT_HELP, BACKUP_HELP, EXPORT_HELP, IMPORT_HELP};
 use help::STYLES;
 use recurrence::RECUR_HELP;
 use sync::{CONFLICT_EXAMPLES, SERVER_HELP, SYNC_HELP};
@@ -167,6 +167,7 @@ pub(crate) enum Commands {
     /// Diagnose startup, configuration, database, and workspace state without repairs
     Doctor(DoctorArgs),
     /// Manage task attachments
+    #[command(after_long_help = ATTACHMENT_HELP)]
     Attachment(AttachmentCommand),
     /// Run or manage the background daemon
     Daemon(DaemonArgs),

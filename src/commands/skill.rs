@@ -7,8 +7,7 @@ use crate::cli::{CodingAgentArg, SkillInstallArgs};
 
 const SKILL_NAME: &str = "aven";
 const SKILL_BODY: &str = include_str!("../skill.md");
-const SKILL_DESCRIPTION: &str =
-    "Use aven to find tasks, update status, and leave durable handoff context.";
+const SKILL_DESCRIPTION: &str = "Use aven to find and create tasks, update status, add notes, work with attachments, manage projects, labels, or workspaces, and resolve conflicts.";
 
 struct CodingAgent {
     arg: CodingAgentArg,

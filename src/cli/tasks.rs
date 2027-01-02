@@ -321,7 +321,7 @@ pub(crate) struct PrimeArgs {
     #[arg(
         long,
         value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..),
-        help = "Maximum result count (must be at least 1)"
+        help = "Maximum number of non-backlog open issues to list (default: 30)"
     )]
     pub(crate) limit: Option<usize>,
     #[arg(long, help = "Print machine-readable JSON")]

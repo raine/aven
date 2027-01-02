@@ -17,6 +17,16 @@ may be missing."#;
 pub(super) const IMPORT_HELP: &str = r#"Import validates portable JSON before replacing local data, creates a safety
 backup, and requires --yes. Portable imports do not contain attachment bytes."#;
 
+pub(super) const ATTACHMENT_HELP: &str = r#"Examples:
+  aven attachment add APP-7KQ9 ./diagram.png --alt "Architecture diagram"
+  aven attachment list APP-7KQ9
+  aven attachment get 7KQ9A1X4MV2P8D6R --output diagram.png
+  aven attachment delete 7KQ9A1X4MV2P8D6R
+
+Attachment commands keep image bytes outside descriptions and other text
+output. Use the exact attachment ID printed by `attachment add` or
+`attachment list`."#;
+
 #[derive(Args)]
 pub(crate) struct BackupCommand {
     #[command(subcommand)]

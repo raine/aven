@@ -55,10 +55,12 @@ fn skill_install_targets_pi_idempotently() {
     contains_all(
         &first_content,
         &[
-            "---\nname: aven\ndescription: Use aven to find tasks, update status, and leave durable handoff context.\n---",
+            "---\nname: aven\ndescription: Use aven to find and create tasks, update status, add notes, work with attachments, manage projects, labels, or workspaces, and resolve conflicts.\n---",
             "# Aven CLI Primer",
             "aven list --ready",
             "aven edit APP-7KQ9 --status active",
+            "## More commands",
+            "Use `canceled` only when the user says the issue is no longer needed.",
         ],
     );
 
