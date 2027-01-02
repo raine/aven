@@ -444,6 +444,7 @@ pub fn ref_label(
     div()
         .flex()
         .flex_none()
+        .debug_selector(|| format!("ref-{reference}"))
         .when_some(width, |el, width| el.w(px(width)))
         .overflow_hidden()
         .font_family(MONO)

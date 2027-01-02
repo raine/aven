@@ -15,7 +15,7 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle,
     Focusable, FontFeatures, FontWeight, KeyContext, Keystroke, ListAlignment, ListOffset,
     ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle,
-    Stateful, Subscription, Task, Window, WindowBounds, canvas, div, ease_in_out,
+    Stateful, Subscription, Task, TextRun, Window, WindowBounds, canvas, div, ease_in_out, font,
     linear_color_stop, linear_gradient, list, point, prelude::*, relative, svg,
 };
 
@@ -65,6 +65,8 @@ const SHEET_MARGIN: f32 = 6.;
 const LIST_COLUMNS_MIN_WIDTH: f32 = 680.;
 /// At or below this list width, rows also drop their refs, tags and dates.
 const LIST_REFS_MIN_WIDTH: f32 = 540.;
+/// The ref column's width until a longer ref needs more.
+const REF_MIN_WIDTH: f32 = 74.;
 /// At or below this window width, the header drops its count and key hints.
 const HEADER_HINTS_MIN_WINDOW_WIDTH: f32 = 1100.;
 /// At or below this window width, the header shows only the view name.
@@ -421,6 +423,8 @@ pub struct Root {
     pub(crate) list_wide: bool,
     /// Whether rows have room for refs and tags.
     list_refs: bool,
+    /// Width of the ref column, which fits the longest ref in the list.
+    ref_width: f32,
     /// Whether any task in the list has a date for the date column.
     list_dues: bool,
     /// Widest epic progress count label in the Epics view, so bars align.
@@ -568,6 +572,7 @@ impl Root {
             narrow: None,
             list_wide: true,
             list_refs: true,
+            ref_width: REF_MIN_WIDTH,
             list_dues: true,
             epic_counts_width: 0.,
             prefs,
@@ -1825,6 +1830,29 @@ impl Root {
             .into_any_element()
     }
 
+    /// Every task in the list counts, not only the visible ones, so the column
+    /// stays put while scrolling.
+    fn ref_width(&self, window: &Window) -> f32 {
+        let tasks = self.session.snapshot.tasks.iter();
+        // Refs are monospaced, so the one with the most characters is widest.
+        let Some(longest) = tasks.map(|task| &task.reference).max_by_key(|r| r.len()) else {
+            return REF_MIN_WIDTH;
+        };
+        let run = TextRun {
+            len: longest.len(),
+            font: font(MONO),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let size = px(Text::Secondary.value());
+        let line = window
+            .text_system()
+            .shape_line(longest.clone().into(), size, &[run], None);
+        unscaled(line.width).ceil().max(REF_MIN_WIDTH)
+    }
+
     fn render_row(
         &mut self,
         ix: usize,
@@ -1864,7 +1892,12 @@ impl Root {
         .filter_map(|(key, name, date)| Some(date_cell((key, row), name, date?, &t)));
         let body = head
             .when(self.list_refs, |row| {
-                row.child(ref_label(&data.reference, &data.project_key, Some(74.), &t))
+                row.child(ref_label(
+                    &data.reference,
+                    &data.project_key,
+                    Some(self.ref_width),
+                    &t,
+                ))
             })
             .child(self.task_title(&id, data.title, data.status, deleted, data.is_epic, &t))
             .when(deleted, |row| {
@@ -3437,6 +3470,7 @@ impl Root {
             f32::from(window.viewport_size().width) - nav_space - detail_space - SHEET_MARGIN;
         self.list_wide = list_width > LIST_COLUMNS_MIN_WIDTH;
         self.list_refs = list_width > LIST_REFS_MIN_WIDTH;
+        self.ref_width = self.ref_width(window);
         self.list_dues = self
             .session
             .snapshot
@@ -3927,6 +3961,47 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(copied(cx).as_deref(), Some("APP-0 Task 0\nAPP-2 Task 2"));
+    }
+
+    #[gpui::test]
+    fn the_ref_column_fits_the_longest_ref(cx: &mut TestAppContext) {
+        let _turn = text_size();
+        let (root, cx) = window(cx, 3);
+        // The details pane repeats the first task's ref, so this reads the others.
+        let mut width = |reference: &'static str, zoom: f32| {
+            root.update(cx, |root, cx| {
+                set_scale(zoom, false);
+                root.session.snapshot.tasks[2].reference = reference.to_string();
+                root.list.remeasure();
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let short = cx.debug_bounds("ref-APP-1").unwrap().size.width;
+            let long = cx.debug_bounds(format!("ref-{reference}").leak()).unwrap();
+            assert_eq!(short, long.size.width, "titles line up");
+            f32::from(long.size.width)
+        };
+        // The test font draws every character 0.6 em wide, as the ref font does.
+        let text = |reference: &str, zoom: f32| reference.len() as f32 * 12. * 0.6 * zoom;
+        let widths = [
+            width("WILD-7KQ9", 1.),
+            width("PLANET-7KQ9", 1.),
+            width("PLATFORM-7KQ9", 1.),
+            width("PLATFORM-7KQ9", 1.3),
+        ];
+        set_scale(1., false);
+        assert_eq!(widths[0], 74.);
+        for (width, (reference, zoom)) in widths[1..].iter().zip([
+            ("PLANET-7KQ9", 1.),
+            ("PLATFORM-7KQ9", 1.),
+            ("PLATFORM-7KQ9", 1.3),
+        ]) {
+            let text = text(reference, zoom);
+            assert!(
+                (text..text + 2.).contains(width),
+                "{reference} at {zoom}: {width} for {text}"
+            );
+        }
     }
 
     #[gpui::test]
