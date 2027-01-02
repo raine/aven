@@ -1462,3 +1462,69 @@ async fn task_search_resolves_display_refs_for_numeric_project_prefixes() {
     assert_eq!(accepted[0].item.task.id.as_str(), "XYMTB8W8T3NRZDXY");
     assert_eq!(accepted[0].matched_field, SearchMatchedField::Ref);
 }
+
+#[tokio::test]
+async fn task_search_matches_short_hyphenated_refs_within_their_project() {
+    let (_temp, mut conn) = test_conn().await;
+    seed_default_project(&mut conn).await;
+    sqlx::query(
+        "INSERT INTO projects(id, key, name, prefix, created_at, updated_at)
+         VALUES ('0000000000000002', 'other', 'Other', 'OTH', 't', 't')",
+    )
+    .execute(conn.as_mut())
+    .await
+    .unwrap();
+    for (id, title, updated_at) in [
+        ("7KQ9A1X4MV2P8D6R", "target", "001"),
+        ("7MQ9A1X4MV2P8D6R", "shares one character", "002"),
+        ("7KR9A1X4MV2P8D6R", "other project", "003"),
+        ("7KS9A1X4MV2P8D6R", "deleted", "004"),
+    ] {
+        insert_test_task(&mut conn, id, title, "todo", "none", updated_at).await;
+    }
+    sqlx::query("UPDATE tasks SET project_id = '0000000000000002' WHERE id = '7KR9A1X4MV2P8D6R'")
+        .execute(conn.as_mut())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE tasks SET deleted = 1 WHERE id = '7KS9A1X4MV2P8D6R'")
+        .execute(conn.as_mut())
+        .await
+        .unwrap();
+
+    for (text, expected) in [
+        ("APP-7", vec!["shares one character", "target"]),
+        ("app-7k", vec!["target"]),
+        ("APP-7KQ", vec!["target"]),
+        ("OTH-7", vec!["other project"]),
+        ("7K", vec![]),
+        ("APP 7K", vec![]),
+    ] {
+        let results = search_task_items_in_workspace(
+            &mut conn,
+            &crate::workspaces::default_workspace_id(),
+            TaskSearchQuery {
+                metadata: Vec::new(),
+                has_metadata: Vec::new(),
+                missing_metadata: Vec::new(),
+                text: text.to_string(),
+                project: None,
+                include_deleted: false,
+                limit: 10,
+            },
+        )
+        .await
+        .unwrap();
+        let mut titles = results
+            .iter()
+            .map(|result| result.item.task.title.as_str())
+            .collect::<Vec<_>>();
+        titles.sort_unstable();
+        assert_eq!(titles, expected, "{text}");
+        assert!(
+            results
+                .iter()
+                .all(|result| result.matched_field == SearchMatchedField::Ref),
+            "{text}"
+        );
+    }
+}

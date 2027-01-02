@@ -169,7 +169,15 @@ fn parse_ref_query(input: &str) -> Option<ParsedRefSearchQuery> {
     }
     if groups.len() >= 2 && is_project_prefix_group(groups[0]) {
         let suffix = groups[1..].join("");
-        if suffix.len() >= 3 && (!has_whitespace || has_ref_marker || suffix_has_digit(&suffix)) {
+        // `APP-0` is explicit enough to match from the first suffix character.
+        // Other separators also occur in ordinary text, such as `app 2`.
+        let is_hyphenated = !has_whitespace
+            && raw
+                .strip_prefix(groups[0])
+                .is_some_and(|rest| rest.starts_with('-'));
+        let is_long_enough =
+            suffix.len() >= 3 && (!has_whitespace || has_ref_marker || suffix_has_digit(&suffix));
+        if is_hyphenated || is_long_enough {
             return Some(ParsedRefSearchQuery {
                 normalized_prefix: Some(normalize_ref_string(groups[0])),
                 normalized_suffix: normalize_ref_string(&suffix),
@@ -271,14 +279,20 @@ mod tests {
             ("BRAVO-7OKI", Some("BRAV0"), "70K1"),
             ("/APP.7OKI", Some("APP"), "70K1"),
             ("APP 7OKI", Some("APP"), "70K1"),
-            ("7KQ-9", None, "7KQ9"),
+            ("APP-7", Some("APP"), "7"),
+            ("/app-7o", Some("APP"), "70"),
+            ("0M-X", Some("0M"), "X"),
+            ("7KQ-9", Some("7KQ"), "9"),
+            ("7KQ.9", None, "7KQ9"),
             ("7KQ9A1X4MV2P8D6R", None, "7KQ9A1X4MV2P8D6R"),
         ] {
             let parsed = parse_task_search_query(input).ref_query.unwrap();
             assert_eq!(parsed.normalized_prefix.as_deref(), prefix, "{input}");
             assert_eq!(parsed.normalized_suffix, suffix, "{input}");
         }
-        assert_eq!(parse_task_search_query("release cleanup").ref_query, None);
+        for input in ["release cleanup", "7", "7K", "/7K", "APP 7", "APP 7K"] {
+            assert_eq!(parse_task_search_query(input).ref_query, None, "{input}");
+        }
     }
 
     #[tokio::test]

@@ -281,7 +281,7 @@ aven search <query>... [-p [<project>] | -A] [--metadata <KEY=VALUE>] \
 
 When scope is inferred, stderr names the project and inference source and shows the `--all-projects` escape hatch. Explicit `--project` suppresses this note. Stdout remains task records, or a bare array with `--json`.
 
-Text output identifies the matched field and score and prints a snippet when available. Search JSON preserves the flat task fields used by list JSON, including recurrence metadata and recurrence grouping, then adds `score`, `matched_field`, and `snippet`. Ref-shaped input can resolve a deleted task when `--all` is present.
+Text output identifies the matched field and score and prints a snippet when available. Search JSON preserves the flat task fields used by list JSON, including recurrence metadata and recurrence grouping, then adds `score`, `matched_field`, and `snippet`. Ref-shaped input can resolve a deleted task when `--all` is present. A reference typed with its project prefix and a hyphen matches from the first suffix character, so `APP-7` finds `APP-7KQ9`. Without the hyphenated prefix, type at least three characters of the suffix.
 
 ```sh
 aven search "auth bug"
