@@ -334,6 +334,7 @@ impl Writer {
         let Some(html) = self.html.take() else {
             return;
         };
+        let html = without_comments(&html);
         let mut first = true;
         for line in html.lines() {
             let mut parts = Vec::new();
@@ -565,6 +566,23 @@ impl Writer {
             _ => {}
         }
     }
+}
+
+/// HTML with its comments cut out, which may span lines and hold tags. One
+/// that never closes stays, so a typo doesn't hide the text after it.
+fn without_comments(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(open) = rest.find("<!--") {
+        // Searched from the opening dashes, as `<!-->` is a whole comment.
+        let Some(close) = rest[open + 2..].find("-->") else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        rest = &rest[open + 2 + close + 3..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn known_tag(tag: &str) -> bool {
@@ -866,6 +884,26 @@ mod tests {
         assert!(styled(&out, "bold").bold);
         assert!(styled(&out, "More").bold);
         assert!(!styled(&out, "Inside").bold);
+    }
+
+    #[test]
+    fn html_comments_are_hidden() {
+        for (source, shown) in [
+            ("a <!-- x --> b", "a  b"),
+            ("a <!-- x\ny --> b", "a  b"),
+            ("a\n\n<!-- x -->\n\nb", "a\nb"),
+            ("a\n\n<!-- x\n\ny -->\n\nb", "a\nb"),
+            ("a\n\n<!-- x > y, <b>z</b> -->\n\nb", "a\nb"),
+            ("<!-- x\ny --> a <!-- z -->", "a "),
+            ("<div>\n<!-- x\ny -->\na\n</div>", "a"),
+            ("- a\n  <!-- x\n  y -->\n- b", "•  a\n•  b"),
+            // Not comments.
+            ("`<!-- x -->`", "\u{2009}<!-- x -->\u{2009}"),
+            ("```\n<!-- x\ny -->\n```", "<!-- x\ny -->"),
+            ("<!-- x\ny", "<!-- x\ny"),
+        ] {
+            assert_eq!(render(source).text, shown, "{source:?}");
+        }
     }
 
     #[test]
