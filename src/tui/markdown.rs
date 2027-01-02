@@ -685,13 +685,15 @@ fn render_markdown_blocks(
     .collect()
 }
 
-/// Parse Markdown and recognize bare HTTP(S) URLs outside code and existing links.
+/// Parse Markdown, leave out HTML comments, and recognize bare HTTP(S) URLs
+/// outside code and existing links.
 pub(crate) fn markdown_events(input: &str) -> impl Iterator<Item = Event<'_>> {
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
     let mut finder = LinkFinder::new();
     finder.kinds(&[LinkKind::Url]);
     let mut excluded_depth = 0usize;
-    TextMergeStream::new(Parser::new_ext(input, options)).flat_map(move |event| {
+    let events = without_comments(TextMergeStream::new(Parser::new_ext(input, options)));
+    events.flat_map(move |event| {
         match &event {
             Event::Start(Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. }) => {
                 excluded_depth += 1;
@@ -731,6 +733,101 @@ pub(crate) fn markdown_events(input: &str) -> impl Iterator<Item = Event<'_>> {
         }
         vec![event]
     })
+}
+
+/// Whether Markdown has nothing to show, such as when it holds only comments.
+pub(crate) fn markdown_is_blank(input: &str) -> bool {
+    markdown_events(input).next().is_none()
+}
+
+/// Drops HTML comments and joins each HTML block into one event, as a comment
+/// may span several. Text on either side of a cut block stays on its own line.
+fn without_comments<'a>(
+    events: impl Iterator<Item = Event<'a>>,
+) -> impl Iterator<Item = Event<'a>> {
+    let mut block = String::new();
+    let mut after_inline = false;
+    let mut break_before_inline = false;
+    events.flat_map(move |event| {
+        let mut cut = false;
+        let event = match event {
+            Event::Start(Tag::HtmlBlock) => return vec![],
+            Event::Html(html) => {
+                block.push_str(&html);
+                return vec![];
+            }
+            Event::End(TagEnd::HtmlBlock) => {
+                let html = std::mem::take(&mut block);
+                let shown = cut_comments(&html);
+                cut = shown.len() < html.len();
+                if cut {
+                    break_before_inline |= after_inline;
+                    let lines: Vec<_> = shown
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .collect();
+                    if lines.is_empty() {
+                        return vec![];
+                    }
+                    Event::Html(lines.join("\n").into())
+                } else {
+                    Event::Html(html.into())
+                }
+            }
+            Event::InlineHtml(html) if html.starts_with("<!--") => return vec![],
+            event => event,
+        };
+        after_inline = is_inline(&event);
+        let break_first = break_before_inline && after_inline;
+        break_before_inline = cut;
+        if break_first {
+            vec![Event::SoftBreak, event]
+        } else {
+            vec![event]
+        }
+    })
+}
+
+/// HTML with its comments cut out. One that never closes stays, so a typo
+/// doesn't hide the text after it.
+fn cut_comments(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(open) = rest.find("<!--") {
+        // Searched from the opening dashes, as `<!-->` is a whole comment.
+        let Some(close) = rest[open + 2..].find("-->") else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        rest = &rest[open + 2 + close + 3..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn is_inline(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Text(_)
+            | Event::Code(_)
+            | Event::Html(_)
+            | Event::InlineHtml(_)
+            | Event::Start(
+                Tag::Emphasis
+                    | Tag::Strong
+                    | Tag::Strikethrough
+                    | Tag::Link { .. }
+                    | Tag::Image { .. }
+            )
+            | Event::End(
+                TagEnd::Emphasis
+                    | TagEnd::Strong
+                    | TagEnd::Strikethrough
+                    | TagEnd::Link
+                    | TagEnd::Image
+            )
+    )
 }
 
 fn layout_markdown(
@@ -1097,6 +1194,43 @@ mod tests {
                 "https://bare.example"
             ]
         );
+    }
+
+    #[test]
+    fn html_comments_are_hidden() {
+        for (source, shown) in [
+            ("a <!-- x --> b", "a  b"),
+            ("a <!-- x\ny --> b", "a  b"),
+            ("a\n\n<!-- x -->\n\nb", "a\n\nb"),
+            ("a\n\n<!-- x\n\ny -->\n\nb", "a\n\nb"),
+            ("a\n\n<!-- x > y, <b>z</b> -->\n\nb", "a\n\nb"),
+            ("<!-- x\ny --> a <!-- z -->", "a"),
+            ("<div>\n<!-- x\ny -->\na\n</div>", "<div> a </div>"),
+            ("- a\n  <!-- x\n  y -->\n- b", "- a\n- b"),
+            ("- <!-- x --> a", "- a"),
+            ("- a\n  <!-- x -->\n  b", "- a\n  b"),
+            ("- a\n  <!-- x --> b\n  c", "- a\n  b\n  c"),
+            ("> a\n> <!-- x\n> y -->\n\nb", "> a\n\nb"),
+            ("| a <!-- x --> |\n|---|", "┌───┐\n│ a │\n└───┘"),
+            // Not comments.
+            ("`<!-- x -->`", "<!-- x -->"),
+            ("```\n<!-- x\ny -->\n```", "<!-- x\ny -->"),
+            ("<!-- x\ny", "<!-- x y"),
+            (
+                "- a <b>b</b>\n- <placeholder>",
+                "- a <b>b</b>\n- <placeholder>",
+            ),
+        ] {
+            assert_eq!(render_to_text(source, 40).trim_end(), shown, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn markdown_with_only_comments_is_blank() {
+        assert!(markdown_is_blank("<!-- x\n\ny -->\n\n<!-- z -->\n"));
+        for shown in ["<!-- x --> a", "<!-- x", "`<!-- x -->`", "<placeholder>"] {
+            assert!(!markdown_is_blank(shown), "{shown:?}");
+        }
     }
 
     #[test]

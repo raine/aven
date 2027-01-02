@@ -246,6 +246,26 @@ fn detail_content_renders_markdown_description_and_notes() {
 }
 
 #[test]
+fn description_with_only_comments_shows_the_empty_placeholder() {
+    let mut item = detail_test_item();
+    item.task.description = "<!-- guidance\nonly -->".to_string();
+    let expanded_sections = BTreeSet::new();
+    let theme = Theme::dark();
+    let context = detail_query_context(&theme, 100, 30, 0, &expanded_sections, None);
+    let document = DetailDocument::build(&item, &context);
+    let rendered = document
+        .model
+        .lines
+        .iter()
+        .map(Line::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(rendered.contains("(no description)"));
+    assert!(!rendered.contains("guidance"));
+}
+
+#[test]
 fn bare_description_urls_have_wrapped_mouse_targets() {
     let theme = Theme::dark();
     let markdown = "See https://example.com/long/path, then [docs](https://docs.example).";

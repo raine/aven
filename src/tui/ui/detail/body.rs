@@ -10,7 +10,9 @@ use super::super::task_display::description_or_placeholder;
 use super::super::timestamps::{local_activity_timestamp_display, local_timestamp_display};
 use crate::query::TaskListItem;
 use crate::tui::app::{DetailSection, DetailTargetId};
-use crate::tui::markdown::{MarkdownRenderContext, render_markdown_without_link_urls};
+use crate::tui::markdown::{
+    MarkdownRenderContext, markdown_is_blank, render_markdown_without_link_urls,
+};
 use crate::tui::text::truncate_width;
 use crate::tui::theme::Theme;
 
@@ -85,6 +87,7 @@ pub(super) fn build_detail_body_document(
     let mut selectable_description = Vec::new();
     let mut selectable_text = String::new();
     let description = description_or_placeholder(&item.task.description);
+    let description_is_blank = markdown_is_blank(&item.task.description);
     let content_width = width.saturating_sub(3).max(1);
     let blocks = detail_body_blocks(
         &description,
@@ -110,7 +113,7 @@ pub(super) fn build_detail_body_document(
             DetailBodyBlock::Line(line) => line.to_string(),
             DetailBodyBlock::Image { placeholder, .. } => placeholder.to_string(),
         };
-        if !item.task.description.is_empty() {
+        if !description_is_blank {
             if index > 0 {
                 selectable_text.push('\n');
             }

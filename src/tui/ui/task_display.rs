@@ -1,6 +1,7 @@
 use ratatui::style::Style;
 use ratatui::text::Span;
 
+use crate::tui::markdown::markdown_is_blank;
 use crate::tui::theme::Theme;
 
 pub(super) fn linked_task_ref_spans(
@@ -31,7 +32,7 @@ pub(super) fn labels_display(labels: &[String], separator: &str) -> String {
 }
 
 pub(super) fn description_or_placeholder(description: &str) -> String {
-    if description.is_empty() {
+    if markdown_is_blank(description) {
         "(no description)".to_string()
     } else {
         description.to_string()

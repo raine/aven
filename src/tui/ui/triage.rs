@@ -9,7 +9,7 @@ use super::timestamps::local_timestamp_display;
 use super::truncate::truncate_line_width;
 use crate::choices::TaskStatus;
 use crate::tui::event::{Action, CommandCatalog, CommandContext, RoutingDomain};
-use crate::tui::markdown::render_markdown;
+use crate::tui::markdown::{markdown_is_blank, render_markdown};
 use crate::tui::store::TuiStore;
 use crate::tui::theme::Theme;
 use crate::tui::triage::{TriageEntry, TriageOutcome, TriageSession};
@@ -484,7 +484,7 @@ fn card_body_lines(
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let description = entry.item.task.description.trim();
-    if description.is_empty() {
+    if markdown_is_blank(description) {
         lines.push(Line::from(Span::styled(
             "No description.",
             Style::new().fg(theme.fg_dim).add_modifier(Modifier::ITALIC),
